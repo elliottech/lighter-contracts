@@ -24,7 +24,7 @@ import {Proxy} from "../contracts/proxy/Proxy.sol";
 
 /// Commit, Verify and Execute tests for ZkLighter contract
 contract ZkLighterTests is Test {
-  uint256 private constant BN254_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
+  uint256 private constant BLS_MODULUS = 52435875175126190479447740508185965837690552500527637822603658699938581184513;
 
   OwnableERC20 usdc;
   OwnableERC20 lit;
@@ -56,7 +56,8 @@ contract ZkLighterTests is Test {
     ZkLighterVerifierTest verifier = new ZkLighterVerifierTest();
     zklighter.setVerifierAddress(address(verifier));
 
-    pubData = hex"0071d46f9b04e49c1c89863e820571ec1fef14467de4c91087d67518e8a3f42c203c6250bad14238cb26c02973200ef5cfed332e01508064fe36cfc021d5503525b8900a6dd9bd485d615b1cc6a6dbb1bafc886aa27338b981c9edb33d77b66edbf698abe5e7e75de6bb0bf53dba2ce36990e8d5db1a9a08078fcc8f9315b20f427ce82135502c725c89380ddf685d7f00890d5d24824b818b0bb790ec49f9c12c";
+    // Evaluation point 0, so the evaluation is the first 31 byte limb
+    pubData = abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), uint256(0), uint256(7), bytes31(uint248(7)));
 
     commitBatchInfo = IZkLighter.CommitBatchInfo({
       endBlockNumber: 2,
@@ -224,10 +225,6 @@ contract ZkLighterTests is Test {
 
   // Commit batch test
   function test_commitBatch_success() public {
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
-
     vm.expectEmit();
     emit IEvents.BatchCommit(2, 1, 2); // expect emit log similar to this
 
@@ -235,6 +232,53 @@ contract ZkLighterTests is Test {
 
     bytes32 newStoredBatchHash = zklighter.storedBatchHashes(2);
     assertTrue(newStoredBatchHash != bytes32(0), "Stored batch hash should be set");
+  }
+
+  function calldataCommitments(bytes memory pubData, uint256 x) internal pure returns (bytes memory) {
+    uint256 y;
+    for (uint256 j = pubData.length / 31; j > 0; ) {
+      j--;
+      uint256 c;
+      for (uint256 k = 0; k < 31; k++) {
+        c = (c << 8) | uint8(pubData[j * 31 + k]);
+      }
+      y = addmod(mulmod(y, x, BLS_MODULUS), c, BLS_MODULUS);
+    }
+    return abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), x, y, pubData);
+  }
+
+  function test_commitBatch_calldata_success() public {
+    bytes memory pubData = new bytes(62);
+    for (uint256 i = 0; i < pubData.length; i++) {
+      pubData[i] = bytes1(uint8(i + 1));
+    }
+    IZkLighter.CommitBatchInfo memory info = commitBatchInfo;
+    info.pubdataCommitments = calldataCommitments(pubData, 12345);
+
+    vm.expectEmit();
+    emit IEvents.BatchCommit(2, 1, 2);
+    zklighter.commitBatch(info, storedBatchInfo);
+    assertTrue(zklighter.storedBatchHashes(2) != bytes32(0), "Stored batch hash should be set");
+  }
+
+  function test_commitBatch_calldata_fail_wrong_evaluation() public {
+    bytes memory pubData = new bytes(31);
+    pubData[30] = 0x07;
+    IZkLighter.CommitBatchInfo memory info = commitBatchInfo;
+    info.pubdataCommitments = abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), uint256(12345), uint256(8), pubData);
+    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubdataCommitmentParams.selector);
+    zklighter.commitBatch(info, storedBatchInfo);
+  }
+
+  function test_commitBatch_calldata_fail_invalid_length() public {
+    IZkLighter.CommitBatchInfo memory info = commitBatchInfo;
+    info.pubdataCommitments = abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), uint256(12345), uint256(0), new bytes(30));
+    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubdataCommitmentParams.selector);
+    zklighter.commitBatch(info, storedBatchInfo);
+
+    info.pubdataCommitments = abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), new bytes(63));
+    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubdataCommitmentParams.selector);
+    zklighter.commitBatch(info, storedBatchInfo);
   }
 
   // LIT deposit / withdraw test
@@ -333,9 +377,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.ExecutionQueueItem memory item = zklighter.getOnChainExecution(0);
@@ -368,29 +409,25 @@ contract ZkLighterTests is Test {
     zklighter.setStoredBatchHash(1, keccak256(abi.encode(storedBatchInfo)));
     zklighter.setCommittedBatchesCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
-    vm.expectRevert(IZkLighter.ZkLighter_InvalidBlobCommitmentParams.selector);
+    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubdataCommitmentParams.selector);
     zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
   }
 
   function test_commitBatch_fail_invalid_pubdata_mode() public {
     IZkLighter.CommitBatchInfo memory commitBatchInfoInvalid = commitBatchInfo;
     commitBatchInfoInvalid.pubdataCommitments = hex"02";
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
-    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubDataMode.selector);
+    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubdataCommitmentParams.selector);
+    zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
+
+    // Blob mode is no longer accepted
+    commitBatchInfoInvalid.pubdataCommitments = abi.encodePacked(uint8(IZkLighter.PubDataMode.Blob), new bytes(160));
+    vm.expectRevert(IZkLighter.ZkLighter_InvalidPubdataCommitmentParams.selector);
     zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
   }
 
   function test_commitBatch_fail_invalid_end_block_number() public {
     IZkLighter.CommitBatchInfo memory commitBatchInfoInvalid = commitBatchInfo;
     commitBatchInfoInvalid.endBlockNumber = 1;
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_NonIncreasingBlockNumber.selector);
     zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
   }
@@ -398,9 +435,6 @@ contract ZkLighterTests is Test {
   function test_commitBatch_fail_invalid_batch_size() public {
     IZkLighter.CommitBatchInfo memory commitBatchInfoInvalid = commitBatchInfo;
     commitBatchInfoInvalid.batchSize = 10;
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_InvalidBatchSize.selector);
     zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
   }
@@ -408,9 +442,6 @@ contract ZkLighterTests is Test {
   function test_commitBatch_fail_invalid_timestamp() public {
     IZkLighter.CommitBatchInfo memory commitBatchInfoInvalid = commitBatchInfo;
     commitBatchInfoInvalid.startTimestamp = 1;
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_NonIncreasingTimestamp.selector);
     zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
   }
@@ -418,9 +449,6 @@ contract ZkLighterTests is Test {
   function test_commitBatch_fail_invalid_stored_batch() public {
     zklighter.setStoredBatchHash(1, keccak256(abi.encode("invalid")));
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_StoredBatchInfoMismatch.selector);
     zklighter.commitBatch(commitBatchInfo, storedBatchInfo);
   }
@@ -436,9 +464,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, h2, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_PriorityRequestPrefixHashMismatch.selector);
     zklighter.commitBatch(commitBatchInfoInvalid, storedBatchInfo);
   }
@@ -580,7 +605,7 @@ contract ZkLighterTests is Test {
     bytes32 commitment = keccak256(
       abi.encodePacked(uint256(zklighter.stateRoot()), accountIndex, testAccountIndex, testAddress, assetIndex, totalBaseAmount)
     );
-    desertVerifier.setExpectedPublicInput(uint256(commitment) % BN254_MODULUS);
+    desertVerifier.setExpectedPublicInput(uint256(commitment) % BLS_MODULUS);
 
     (uint128 balanceBefore, ) = zklighter.getPendingBalances(assetIndex, testAddress);
     zklighter.performDesert(accountIndex, testAddress, assetIndex, totalBaseAmount, hex"AAAA");
@@ -613,7 +638,7 @@ contract ZkLighterTests is Test {
     bytes32 commitment = keccak256(
       abi.encodePacked(uint256(zklighter.stateRoot()), accountIndex, uint48(0), address(0), assetIndex, totalBaseAmount)
     );
-    desertVerifier.setExpectedPublicInput(uint256(commitment) % BN254_MODULUS);
+    desertVerifier.setExpectedPublicInput(uint256(commitment) % BLS_MODULUS);
 
     (uint128 balanceBefore, ) = zklighter.getPendingBalances(assetIndex, treasuryAddress);
     zklighter.performDesert(accountIndex, treasuryAddress, assetIndex, totalBaseAmount, hex"AAAA");
@@ -634,9 +659,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -691,9 +713,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -797,9 +816,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -872,9 +888,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -927,9 +940,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1015,9 +1025,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1061,9 +1068,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1111,9 +1115,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1174,9 +1175,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1237,9 +1235,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1300,9 +1295,6 @@ contract ZkLighterTests is Test {
     zklighter.setPriorityRequest(0, commitBatchInfoOnChain.prefixPriorityRequestHash, 10);
     zklighter.setOpenPriorityRequestCount(1);
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain, storedBatchInfo);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain = Storage.StoredBatchInfo({
@@ -1344,7 +1336,6 @@ contract ZkLighterTests is Test {
       pubdataCommitments: pubData
     });
 
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(commitBatchInfoOnChain2, storedBatchInfoOnChain);
 
     Storage.StoredBatchInfo memory storedBatchInfoOnChain2 = Storage.StoredBatchInfo({

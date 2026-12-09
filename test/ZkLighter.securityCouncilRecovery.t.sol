@@ -61,7 +61,7 @@ contract ZkLighterSecurityCouncilRecoveryTests is Test {
   GovernanceTest internal governance;
   DesertVerifierTest internal desertVerifier;
 
-  bytes internal blobPubData;
+  bytes internal pubData;
   Storage.StoredBatchInfo internal lastStoredBatch;
 
   function setUp() public {
@@ -79,7 +79,8 @@ contract ZkLighterSecurityCouncilRecoveryTests is Test {
     desertVerifier = new DesertVerifierTest();
     zklighter.setDesertVerifierAddress(address(desertVerifier));
 
-    blobPubData = hex"0071d46f9b04e49c1c89863e820571ec1fef14467de4c91087d67518e8a3f42c203c6250bad14238cb26c02973200ef5cfed332e01508064fe36cfc021d5503525b8900a6dd9bd485d615b1cc6a6dbb1bafc886aa27338b981c9edb33d77b66edbf698abe5e7e75de6bb0bf53dba2ce36990e8d5db1a9a08078fcc8f9315b20f427ce82135502c725c89380ddf685d7f00890d5d24824b818b0bb790ec49f9c12c";
+    // Evaluation point 0, so the evaluation is the first 31 byte limb
+    pubData = abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), uint256(0), uint256(7), bytes31(uint248(7)));
 
     zklighter.setAddressToAccountIndex(HACKER_ADDRESS, HACKER_ACCOUNT);
     zklighter.setAddressToAccountIndex(VICTIM_ADDRESS, VICTIM_ACCOUNT);
@@ -156,12 +157,9 @@ contract ZkLighterSecurityCouncilRecoveryTests is Test {
       onChainOperationsHash: onChainOperationsHash,
       newStateRoot: keccak256(abi.encode("stateRoot", batchNumber)),
       newValidiumRoot: keccak256(abi.encode("validiumRoot", batchNumber)),
-      pubdataCommitments: blobPubData
+      pubdataCommitments: pubData
     });
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(info, lastStoredBatch);
     assertEq(zklighter.committedBatchesCount(), batchNumber, "committed batch number");
 

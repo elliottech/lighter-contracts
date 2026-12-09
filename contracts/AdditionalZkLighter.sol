@@ -47,7 +47,7 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
       bytes32 hashOutput = keccak256(abi.encodePacked(stateRoot, validiumRoot, _stateRoot, _validiumRoot));
 
       uint256[] memory inputs = new uint256[](1);
-      inputs[0] = uint256(hashOutput) % BN254_MODULUS;
+      inputs[0] = uint256(hashOutput) % BLS_MODULUS;
 
       bool success = stateRootUpgradeVerifier.Verify(proof, inputs);
       if (!success) {

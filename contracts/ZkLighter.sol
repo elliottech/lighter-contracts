@@ -230,7 +230,7 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
 
     uint256[] memory inputs = new uint256[](1);
     bytes32 commitment = createExitCommitment(uint256(stateRoot), _accountIndex, masterAccountIndex, _l1Address, _assetIndex, _totalBaseAmount);
-    inputs[0] = uint256(commitment) % BN254_MODULUS;
+    inputs[0] = uint256(commitment) % BLS_MODULUS;
     bool success = desertVerifier.Verify(proof, inputs);
     if (!success) {
       revert ZkLighter_DesertError();
@@ -300,11 +300,7 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
     _requireUnpaused();
 
     if (newBatchData.pubdataCommitments.length == 0) {
-      revert ZkLighter_InvalidBlobCommitmentParams();
-    }
-    uint8 pubDataMode = uint8(bytes1(newBatchData.pubdataCommitments[0]));
-    if (pubDataMode != uint8(PubDataMode.Blob)) {
-      revert ZkLighter_InvalidPubDataMode();
+      revert ZkLighter_InvalidPubdataCommitmentParams();
     }
     if (newBatchData.endBlockNumber <= lastStoredBatch.endBlockNumber) {
       revert ZkLighter_NonIncreasingBlockNumber();
@@ -328,8 +324,13 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
     ) {
       revert ZkLighter_PriorityRequestPrefixHashMismatch();
     }
-
-    bytes32 aggregatedBlobCommitment = _processBlobs(newBatchData.pubdataCommitments[1:]);
+    uint8 pubDataMode = uint8(bytes1(newBatchData.pubdataCommitments[0]));
+    bytes32 daCommitment;
+    if (pubDataMode == uint8(PubDataMode.Calldata)) {
+      daCommitment = _processCalldata(newBatchData.pubdataCommitments[1:]);
+    } else {
+      revert ZkLighter_InvalidPubdataCommitmentParams();
+    }
 
     bytes32 oldStateRoot = lastStoredBatch.stateRoot;
     if (stateRootUpdates[committedBatchesCount] != bytes32(0)) {
@@ -357,7 +358,7 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
         newBatchData.onChainOperationsHash,
         newBatchData.priorityRequestCount,
         newBatchData.prefixPriorityRequestHash,
-        aggregatedBlobCommitment
+        daCommitment
       )
     );
     storedBatchHashes[committedBatchesCount] = hashStoredBatchInfo(
@@ -392,7 +393,7 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
     }
 
     uint256[] memory inputs = new uint256[](1);
-    inputs[0] = uint256(batch.commitment) % BN254_MODULUS;
+    inputs[0] = uint256(batch.commitment) % BLS_MODULUS;
     bool success = verifier.Verify(proof, inputs);
     if (!success) {
       revert ZkLighter_VerifyBatchProofFailed();
@@ -756,25 +757,6 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
     delegateAdditional();
   }
 
-  /// @notice Calls the point evaluation precompile to verify the blob commitment
-  /// @param blobVersionedHash is the versioned hash of the blob
-  /// @param evaluationPointCommitmentProof is the evaluation point commitment proof
-  function _pointEvaluationPrecompile(bytes32 blobVersionedHash, bytes calldata evaluationPointCommitmentProof) internal view {
-    bytes memory precompileInput = abi.encodePacked(blobVersionedHash, evaluationPointCommitmentProof);
-
-    (bool success, bytes memory data) = POINT_EVALUATION_PRECOMPILE_ADDRESS.staticcall(precompileInput);
-
-    // We verify that the point evaluation precompile call was successful by testing the latter 32 bytes of the
-    // response is equal to BLS_MODULUS as defined in https://eips.ethereum.org/EIPS/eip-4844#point-evaluation-precompile
-    if (!success) {
-      revert ZkLighter_InvalidPointEvaluationParams();
-    }
-    (, uint256 result) = abi.decode(data, (uint256, uint256));
-    if (result != BLS_MODULUS) {
-      revert ZkLighter_InvalidPointEvaluationParams();
-    }
-  }
-
   /// @dev Desert mode is the trustless exit path; a pause must never block it.
   function _requireUnpaused() private view {
     if (!desertMode) {
@@ -793,51 +775,49 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
     require(_address != 0xb3fffca23d4444eE73349825ACD84f7b5020e387);
   }
 
-  /// @notice Verifies if the sent blob commitment data is consistent with the blob itself
-  /// @param pubDataCommitments is a list of: evaluationPointX (32 bytes) || evaluationPointY (32 bytes) || commitment (48 bytes) || proof (48 bytes)) = 160 bytes
-  /// @return aggregatedBlobCommitment is the aggregated blob commitment for all blobs in the pubDataCommitments
-  function _processBlobs(bytes calldata pubDataCommitments) internal view returns (bytes32 aggregatedBlobCommitment) {
-    if (pubDataCommitments.length % BLOB_DATA_COMMITMENT_BYTE_SIZE != 0) {
-      revert ZkLighter_InvalidBlobCommitmentParams();
+  /// @notice Horner eval of calldata-as-polynomial at point X over F_r (BLS12-381 scalar).
+  /// @dev coeffs are read big-endian, 31 bytes each
+  function _evalCalldata(bytes calldata data, uint256 evaluationPointX) internal pure returns (uint256 acc) {
+    uint256 len = data.length;
+    if (len % 31 != 0) {
+      revert ZkLighter_InvalidPubdataCommitmentParams();
     }
-
-    uint256 blobCount = pubDataCommitments.length / BLOB_DATA_COMMITMENT_BYTE_SIZE;
-    if (blobCount > MAX_BLOB_COUNT) {
-      revert ZkLighter_InvalidBlobCount(blobCount);
-    }
-
-    for (uint256 i = 0; i < blobCount; i++) {
-      bytes calldata _blobDataCommitment = pubDataCommitments[i * BLOB_DATA_COMMITMENT_BYTE_SIZE:(1 + i) * BLOB_DATA_COMMITMENT_BYTE_SIZE];
-      bytes32 evaluationPointX = bytes32(_blobDataCommitment[0:32]);
-      bytes32 evaluationPointY = bytes32(_blobDataCommitment[32:64]);
-      bytes32 blobVersionedHash;
+    // Horner from highest-degree coeff down: acc = acc*x + c_i
+    // iterate coefficients in reverse (c_{k-1} ... c_0)
+    uint256 nLimbs = len / 31;
+    for (uint256 j = nLimbs; j > 0; ) {
+      unchecked {
+        j--;
+      }
+      uint256 off = j * 31;
+      // load 31 bytes big-endian into a field element (top byte zero ⇒ < 2^248 < BLS_R)
+      uint256 c;
       assembly {
-        blobVersionedHash := blobhash(i)
+        // calldataload reads 32 bytes; shift right 8 bits to drop the trailing byte of next limb,
+        // mask to 248 bits. Careful offset math: data starts at its calldata offset.
+        let ptr := add(data.offset, off)
+        c := shr(8, calldataload(ptr)) // 31-byte big-endian value, top 248 bits
       }
-      if (blobVersionedHash == bytes32(0)) {
-        revert ZkLighter_InvalidBlobCommitmentParams();
-      }
+      acc = addmod(mulmod(acc, evaluationPointX, BLS_MODULUS), c, BLS_MODULUS);
+    }
+  }
 
-      _pointEvaluationPrecompile(blobVersionedHash, _blobDataCommitment);
+  /// @notice Verifies if the sent pubdata commitment data is consistent with the pubdata itself
+  /// @param pubDataCommitments is a list of: evaluationPointX (32 bytes) || evaluationPointY (32 bytes) || pubdata
+  /// @return daCommitment is the commitment for the pubdata, which is keccak256(evaluationPointX, evaluationPointY, keccak256(pubdata))
+  function _processCalldata(bytes calldata pubDataCommitments) internal pure returns (bytes32 daCommitment) {
+    if (pubDataCommitments.length < BASE_DATA_COMMITMENT_BYTE_SIZE) {
+      revert ZkLighter_InvalidPubdataCommitmentParams();
+    } // Calldata length is checked when evaluating the polynomial
 
-      bytes32 currentBlobCommitment = keccak256(abi.encodePacked(evaluationPointX, evaluationPointY, blobVersionedHash));
-      if (i == 0) {
-        aggregatedBlobCommitment = currentBlobCommitment;
-      } else {
-        aggregatedBlobCommitment = keccak256(abi.encodePacked(aggregatedBlobCommitment, currentBlobCommitment));
-      }
+    bytes calldata pubData = pubDataCommitments[BASE_DATA_COMMITMENT_BYTE_SIZE:];
+    bytes32 evaluationPointX = bytes32(pubDataCommitments[0:32]);
+    bytes32 evaluationPointY = bytes32(pubDataCommitments[32:64]);
+    uint256 eval = _evalCalldata(pubData, uint256(evaluationPointX));
+    if (eval != uint256(evaluationPointY)) {
+      revert ZkLighter_InvalidPubdataCommitmentParams();
     }
 
-    // Verify there are no extra blob hashes attached to the call. `blobhash` will return 0 bytes if no blob
-    // hash is present at given index. Leaps are not allowed, so checking the first next index is sufficient.
-    bytes32 emptyBlobVersionedHash;
-    assembly {
-      emptyBlobVersionedHash := blobhash(blobCount)
-    }
-    if (emptyBlobVersionedHash != bytes32(0)) {
-      revert ZkLighter_InvalidBlobCommitmentParams();
-    }
-
-    return aggregatedBlobCommitment;
+    return keccak256(abi.encodePacked(evaluationPointX, evaluationPointY, keccak256(pubData)));
   }
 }

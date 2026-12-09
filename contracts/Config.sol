@@ -107,22 +107,15 @@ contract Config {
   /// @dev Prime field modulus for secp256k1 curve
   uint256 constant SECP256K1_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F;
 
-  /// @dev Address of the blob point evaluation precompile (EIP-4844)
-  address constant POINT_EVALUATION_PRECOMPILE_ADDRESS = address(0x0A);
-
   /// @dev Max priority request pubdata size stat is written to the priority request queue
   uint256 constant MAX_PRIORITY_REQUEST_PUBDATA_SIZE = 100;
 
-  /// @dev BLS Modulus value defined in EIP-4844,
-  /// returned by the precompile if successfully evaluated
+  /// @dev Scalar field of BLS12-381: public inputs of the batch and state root upgrade verifiers are reduced by it,
+  /// and the calldata pubdata polynomial is evaluated in it
   uint256 constant BLS_MODULUS = 52435875175126190479447740508185965837690552500527637822603658699938581184513;
 
-  /// @dev Scalar field of bn254
-  uint256 constant BN254_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
-
-  /// @dev Evaluation point x (32 bytes) || evaluation point y (32 bytes) ||
-  /// commitment (48 bytes) || proof (48 bytes)) = 160 bytes
-  uint256 constant BLOB_DATA_COMMITMENT_BYTE_SIZE = 160;
+  /// @dev Evaluation point x (32 bytes) || evaluation point y (32 bytes)
+  uint256 constant BASE_DATA_COMMITMENT_BYTE_SIZE = 64;
 
   /// @dev Goldilocks prime field modulus, 2^64 - 2^32 + 1
   uint64 constant GOLDILOCKS_MODULUS = 0xffffffff00000001;
@@ -132,9 +125,6 @@ contract Config {
 
   /// @dev Max batch deposit length
   uint64 public constant MAX_BATCH_DEPOSIT_LENGTH = 1000;
-
-  /// @dev Max # of blobs a batch can have
-  uint256 constant MAX_BLOB_COUNT = 6;
 
   /// @dev Treasury account index (system account)
   uint48 constant TREASURY_ACCOUNT_INDEX = 0;

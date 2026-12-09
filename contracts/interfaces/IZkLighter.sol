@@ -31,9 +31,6 @@ interface IZkLighter is IEvents {
   }
 
   /// @notice Thrown when given commit batch data is inconsistent with the last stored batch
-  error ZkLighter_InvalidPubDataMode();
-
-  /// @notice Thrown when given commit batch data is inconsistent with the last stored batch
   error ZkLighter_NonIncreasingBlockNumber();
 
   /// @notice Thrown when given commit batch size is wrong
@@ -129,11 +126,8 @@ interface IZkLighter is IEvents {
   /// @notice Thrown when the new insurance fund operator address is already in use
   error ZkLighter_InsuranceFundOperatorCannotBeInUse();
 
-  /// @notice Thrown when the point evaluation parameters are invalid
-  error ZkLighter_InvalidPointEvaluationParams();
-
-  /// @notice Thrown when the blob commitment parameters are invalid
-  error ZkLighter_InvalidBlobCommitmentParams();
+  /// @notice Thrown when the pubdata commitment parameters are invalid
+  error ZkLighter_InvalidPubdataCommitmentParams();
 
   error ZkLighter_InvalidAssetIndex();
 
@@ -142,9 +136,6 @@ interface IZkLighter is IEvents {
   error ZkLighter_DesertError();
 
   error ZkLighter_DesertAddressNotRegistered();
-
-  /// @notice Thrown when the number of blobs in a batch exceeds the maximum allowed
-  error ZkLighter_InvalidBlobCount(uint256);
 
   /// @notice Checks if Desert mode must be entered. If true - enters desert mode and emits DesertMode event
   /// @dev Desert mode must be entered in case of current L1 block timestamp is higher than the oldest priority request expiration timestamp
@@ -247,7 +238,7 @@ interface IZkLighter is IEvents {
   /// @return uint128 Pending USDC balance
   function getPendingBalanceLegacy(address _owner) external view returns (uint128);
 
-  /// @notice Commit a new batch with at least one blob.
+  /// @notice Commit a new batch with its pubdata in calldata.
   /// @param newBatchData  New batch to be committed
   /// @param lastStoredBatch Last committed batch
   function commitBatch(CommitBatchInfo memory newBatchData, Storage.StoredBatchInfo memory lastStoredBatch) external;

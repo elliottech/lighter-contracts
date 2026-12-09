@@ -55,7 +55,6 @@ contract ZkLighterCoverageTests is Test, Config {
   address other = makeAddr("other");
 
   bytes pubData;
-  bytes32 constant BLOB_HASH = bytes32(0x016542a1e23b3617419d3da0814265983e60fdc0c75759656c8229a828ffa07c);
   Storage.StoredBatchInfo batch1;
 
   function setUp() public {
@@ -71,7 +70,8 @@ contract ZkLighterCoverageTests is Test, Config {
     zklighter.setGovernanceAddress(address(governance));
     zklighter.setVerifierAddress(address(new ZkLighterVerifierTest()));
 
-    pubData = hex"0071d46f9b04e49c1c89863e820571ec1fef14467de4c91087d67518e8a3f42c203c6250bad14238cb26c02973200ef5cfed332e01508064fe36cfc021d5503525b8900a6dd9bd485d615b1cc6a6dbb1bafc886aa27338b981c9edb33d77b66edbf698abe5e7e75de6bb0bf53dba2ce36990e8d5db1a9a08078fcc8f9315b20f427ce82135502c725c89380ddf685d7f00890d5d24824b818b0bb790ec49f9c12c";
+    // Evaluation point 0, so the evaluation is the first 31 byte limb
+    pubData = abi.encodePacked(uint8(IZkLighter.PubDataMode.Calldata), uint256(0), uint256(7), bytes31(uint248(7)));
 
     batch1 = Storage.StoredBatchInfo({
       batchNumber: 1,
@@ -116,7 +116,9 @@ contract ZkLighterCoverageTests is Test, Config {
 
   /// @dev Mirrors ZkLighter.commitBatch's commitment derivation so tests can rebuild the exact StoredBatchInfo.
   function _expectedCommitment(IZkLighter.CommitBatchInfo memory c, bytes32 oldStateRoot) internal view returns (bytes32) {
-    bytes32 blobCommitment = keccak256(abi.encodePacked(_readBytes32(pubData, 1), _readBytes32(pubData, 33), BLOB_HASH));
+    bytes32 daCommitment = keccak256(
+      abi.encodePacked(_readBytes32(pubData, 1), _readBytes32(pubData, 33), keccak256(abi.encodePacked(bytes31(uint248(7)))))
+    );
     return
       keccak256(
         abi.encodePacked(
@@ -130,7 +132,7 @@ contract ZkLighterCoverageTests is Test, Config {
           c.onChainOperationsHash,
           c.priorityRequestCount,
           c.prefixPriorityRequestHash,
-          blobCommitment
+          daCommitment
         )
       );
   }
@@ -159,9 +161,6 @@ contract ZkLighterCoverageTests is Test, Config {
     bytes32 oldStateRoot = zklighter.stateRootUpdates(batchNumber - 1);
     if (oldStateRoot == bytes32(0)) oldStateRoot = last.stateRoot;
 
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = BLOB_HASH;
-    vm.blobhashes(blobhashes);
     zklighter.commitBatch(c, last);
 
     stored = Storage.StoredBatchInfo({
@@ -272,7 +271,7 @@ contract ZkLighterCoverageTests is Test, Config {
     (bytes32 s, bytes32 v) = _newRoots();
 
     StateRootUpgradeVerifierMock verifier = new StateRootUpgradeVerifierMock();
-    verifier.setExpectedInput(uint256(keccak256(abi.encodePacked(zklighter.stateRoot(), zklighter.validiumRoot(), s, v))) % BN254_MODULUS);
+    verifier.setExpectedInput(uint256(keccak256(abi.encodePacked(zklighter.stateRoot(), zklighter.validiumRoot(), s, v))) % BLS_MODULUS);
     zklighter.setStateRootUpgradeVerifierAddress(address(verifier));
 
     vm.expectEmit();
@@ -708,18 +707,14 @@ contract ZkLighterCoverageTests is Test, Config {
     IZkLighter.CommitBatchInfo memory c = _nextCommit(batch1);
     (bytes memory log, bytes32 opsHash) = _withdrawLog(testAccountIndex, USDC_ASSET_INDEX, usdcAmount);
     c.onChainOperationsHash = opsHash;
-    bytes32[] memory blobhashes = new bytes32[](1);
-    blobhashes[0] = BLOB_HASH;
 
     c.priorityRequestCount = 3;
     c.prefixPriorityRequestHash = zklighter.getPriorityRequest(1).prefixHash;
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_CommitBatchPriorityRequestCountMismatch.selector);
     zklighter.commitBatch(c, batch1);
 
     c.priorityRequestCount = 2;
     c.prefixPriorityRequestHash = keccak256("wrong prefix");
-    vm.blobhashes(blobhashes);
     vm.expectRevert(IZkLighter.ZkLighter_PriorityRequestPrefixHashMismatch.selector);
     zklighter.commitBatch(c, batch1);
 

@@ -36,7 +36,7 @@ const config: HardhatUserConfig = {
       accounts: {
         accountsBalance: '10000000000000000000000000000000000000000',
       },
-      hardfork: 'cancun',
+      hardfork: 'prague',
     },
 
     gethLocalNode: {
