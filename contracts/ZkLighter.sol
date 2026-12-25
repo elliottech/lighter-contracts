@@ -13,7 +13,8 @@ import "./lib/TxTypes.sol";
 import {IL1CoreMessaging} from "./interfaces/IL1CoreMessaging.sol";
 import {IL1InteropManager} from "./interfaces/IL1InteropManager.sol";
 import {IL1CallProxy} from "./interfaces/IL1CallProxy.sol";
-import {LIGHTER_CORE_SYSTEM_ADDR} from "./Constants.sol";
+import {CanonicalDomain} from "./interop/TokenInteropLib.sol";
+import {LIGHTER_CORE_SYSTEM_ADDR, MAX_EVM_TX_GAS_LIMIT} from "./Constants.sol";
 import "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol";
 
 /// @title zkLighter Contract
@@ -37,76 +38,27 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
 
   /// @notice ZkLighter contract upgrade. Can be external because Proxy contract intercepts illegal calls of this function
   /// @param upgradeParameters Encoded representation of upgrade parameters
-  function upgrade(bytes calldata upgradeParameters) external nonReentrant {
+  function upgrade(bytes calldata upgradeParameters) external {
     if (address(this) == zklighterImplementation) {
       revert ZkLighter_OnlyProxyCanCallUpgrade();
     }
 
-    (
-      address _additionalZkLighter,
-      address _desertVerifier,
-      address _stateRootUpgradeVerifier,
-      address _coreMessaging,
-      address _desertBatchVerifier,
-      address _l1InteropManager,
-      address l1CallProxy_,
-      address[] memory _tokenVaultTokens
-    ) = abi.decode(upgradeParameters, (address, address, address, address, address, address, address, address[]));
+    (address _additionalZkLighter, , , , , , , , bytes memory migrationData) = abi.decode(
+      upgradeParameters,
+      (address, address, address, address, address, address, address, address[], bytes)
+    );
 
+    // A live migration must replace the P1 AdditionalZkLighter before the
+    // delegated migration body can run. Fresh deployments may retain the
+    // implementation installed by ZkLighterInit.
     if (_additionalZkLighter != address(0)) {
-      if (!_hasCode(_additionalZkLighter)) {
-        revert ZkLighter_InvalidUpgradeParameters();
-      }
+      if (!_hasCode(_additionalZkLighter)) revert ZkLighter_InvalidUpgradeParameters();
       additionalZkLighter = _additionalZkLighter;
+    } else if (migrationData.length != 0 || !_hasCode(additionalZkLighter)) {
+      revert ZkLighter_InvalidUpgradeParameters();
     }
 
-    if (_desertVerifier != address(0)) {
-      if (!_hasCode(_desertVerifier)) {
-        revert ZkLighter_InvalidUpgradeParameters();
-      }
-      desertVerifier = IDesertVerifier(_desertVerifier);
-    }
-
-    if (_stateRootUpgradeVerifier != address(0)) {
-      if (!_hasCode(_stateRootUpgradeVerifier)) {
-        revert ZkLighter_InvalidUpgradeParameters();
-      }
-      stateRootUpgradeVerifier = IZkLighterStateRootUpgradeVerifier(_stateRootUpgradeVerifier);
-    }
-
-    // No _hasCode check: ZkLighter must be upgraded before L1CoreMessaging is deployed.
-    if (_coreMessaging != address(0)) {
-      coreMessaging = _coreMessaging;
-    }
-
-    if (_desertBatchVerifier != address(0)) {
-      if (!_hasCode(_desertBatchVerifier)) {
-        revert ZkLighter_InvalidUpgradeParameters();
-      }
-      desertBatchVerifier = IOpenVmZkLighterVerifier(_desertBatchVerifier);
-    }
-
-    if (l1CallProxy_ != address(0)) {
-      if (!_hasCode(l1CallProxy_) || IL1CallProxy(l1CallProxy_).ZK_LIGHTER() != address(this)) {
-        revert ZkLighter_InvalidUpgradeParameters();
-      }
-      _l1CallProxy = l1CallProxy_;
-    }
-    if (_l1CallProxy == address(0)) revert ZkLighter_InvalidUpgradeParameters();
-
-    if (_tokenVaultTokens.length == 0) return;
-
-    // Seed vault accounting before any migrated token goes through gateway
-    // selection. Selection later reassigns L1IM escrow to the chosen gateway.
-    uint256 tokenCount = _tokenVaultTokens.length;
-    for (uint256 i = 0; i < tokenCount; ++i) {
-      address token = _tokenVaultTokens[i];
-      if (!_hasCode(token)) revert ZkLighter_InvalidUpgradeParameters();
-
-      uint256 balance = IERC20(token).balanceOf(address(this));
-      tokenVaultEscrowedTokens[_l1InteropManager][token] = balance;
-      emit TokenVaultBalanceMigrated(_l1InteropManager, token, balance);
-    }
+    delegateAdditional();
   }
 
   /// @inheritdoc IZkLighter
@@ -146,6 +98,15 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
   ) external nonReentrant {
     // Must be in desert mode
     if (!desertMode) {
+      revert ZkLighter_DesertError();
+    }
+
+    // EVM-native balances exit through L1CoreMessaging.sendToEvm and EVM-side
+    // desert spend accounting. Paying an L1 wrapper here would allow a second exit.
+    if (
+      _assetIndex != NATIVE_ASSET_INDEX &&
+      IL1CoreMessaging(coreMessaging).INTEROP_MANAGER().getAssetConfig(_assetIndex).canonicalDomain == CanonicalDomain.EVM
+    ) {
       revert ZkLighter_DesertError();
     }
 
@@ -963,6 +924,13 @@ contract ZkLighter is IZkLighter, Storage, ReentrancyGuardUpgradeable, Extendabl
     if (trigger) {
       if (!desertMode) {
         desertMode = true;
+
+        maxGasLimit = MAX_EVM_TX_GAS_LIMIT;
+        baseFeeOverhead = 0;
+        baseFeeScalar = 0;
+        blobBaseFeeOverhead = 0;
+        blobBaseFeeScalar = 0;
+
         emit DesertMode();
       }
       return true;

@@ -3,6 +3,7 @@ pragma solidity 0.8.25;
 
 import {EVM_TO_L1_MESSENGER_ADDR} from "./Constants.sol";
 import {IEvmToL1Messenger} from "./interfaces/IEvmToL1Messenger.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 /// @title SequencerFeeVault
 /// @notice Accumulates EVM transaction fees at a fixed predeploy address.
@@ -10,7 +11,7 @@ import {IEvmToL1Messenger} from "./interfaces/IEvmToL1Messenger.sol";
 /// @dev Modelled on Optimism's FeeVault (MIT):
 /// https://github.com/ethereum-optimism/optimism/blob/develop/packages/contracts-bedrock/src/L2/FeeVault.sol
 /// See THIRD_PARTY_NOTICES.md.
-contract SequencerFeeVault {
+contract SequencerFeeVault is Initializable {
     enum WithdrawalNetwork {
         EVM,
         L1
@@ -31,7 +32,6 @@ contract SequencerFeeVault {
     event WithdrawalNetworkUpdated(WithdrawalNetwork oldNetwork, WithdrawalNetwork newNetwork);
     event OwnershipTransferred(address indexed oldOwner, address indexed newOwner);
 
-    error SequencerFeeVault_AlreadyInitialized();
     error SequencerFeeVault_CallerNotAuthorized();
     error SequencerFeeVault_BelowMinimumWithdrawal();
     error SequencerFeeVault_ReentrantCall();
@@ -43,6 +43,10 @@ contract SequencerFeeVault {
         0x2954e56424f34455c7d3faad2cd33e7269ffaeed1f847ff79ba56e8673abb900;
 
     uint256 private constant _REENTRANCY_TSLOT = 0x00;
+
+    constructor() {
+        _disableInitializers();
+    }
 
     function _getSequencerFeeVaultStorage() private pure returns (SequencerFeeVaultStorage storage $) {
         assembly {
@@ -72,10 +76,8 @@ contract SequencerFeeVault {
 
     /// @notice Called once at genesis to configure the vault.
     /// @dev defaults to `WithdrawalNetwork.EVM`
-    /// @dev Repeated calls blocked by `if ($.owner != address(0)) revert()` check
-    function initialize(address owner_, address recipient_, uint256 minWithdrawalAmount_) external {
+    function initialize(address owner_, address recipient_, uint256 minWithdrawalAmount_) external initializer {
         SequencerFeeVaultStorage storage $ = _getSequencerFeeVaultStorage();
-        if ($.owner != address(0)) revert SequencerFeeVault_AlreadyInitialized();
         if (owner_ == address(0)) revert SequencerFeeVault_ZeroAddress();
         if (recipient_ == address(0)) revert SequencerFeeVault_ZeroAddress();
 

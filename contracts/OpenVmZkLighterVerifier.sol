@@ -3,7 +3,7 @@
 pragma solidity 0.8.25;
 
 import {IOpenVmZkLighterVerifier} from "./interfaces/IOpenVmZkLighterVerifier.sol";
-import {IOpenVmHalo2Verifier} from "openvm-solidity-sdk/v2.0-deferral/interfaces/IOpenVmHalo2Verifier.sol";
+import {IOpenVmHalo2Verifier} from "openvm-solidity-sdk/v2.1-deferral/interfaces/IOpenVmHalo2Verifier.sol";
 
 /// @title OpenVmZkLighterVerifier
 contract OpenVmZkLighterVerifier is IOpenVmZkLighterVerifier {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.25;
 
-import {LIGHTER_CORE_SYSTEM_ADDR, REENTRANCY_TSLOT} from "../Constants.sol";
+import {DESERT_MODE_MANAGER_ADDR, LIGHTER_CORE_SYSTEM_ADDR, REENTRANCY_TSLOT} from "../Constants.sol";
 import {IDefaultMintGatewayAdmin} from "../interfaces/IDefaultMintGatewayAdmin.sol";
 import {IEscrowGateway} from "../interfaces/IEscrowGateway.sol";
 import {IEvmInteropManager} from "../interfaces/IEvmInteropManager.sol";
@@ -11,6 +11,7 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {Config} from "../Config.sol";
 import {IGovernance} from "../interfaces/IGovernance.sol";
 import {IZkLighter} from "../interfaces/IZkLighter.sol";
+import {IZkLighterDesertMode} from "../interfaces/IZkLighterDesertMode.sol";
 import {TxTypes} from "../lib/TxTypes.sol";
 import {CanonicalDomain, TokenInteropLib} from "./TokenInteropLib.sol";
 import {CoreAssetL1Config} from "../interfaces/IL1InteropManager.sol";
@@ -29,6 +30,9 @@ contract L1InteropManager is Initializable, Config {
   address public immutable DEFAULT_EVM_MINT_GATEWAY;
   address public immutable DEFAULT_L1_ESCROW_GATEWAY;
   address public immutable DEFAULT_EVM_ESCROW_GATEWAY;
+
+  bytes32 private immutable DEFAULT_L1_WRAPPER_INIT_CODE_HASH;
+  bytes32 private immutable DEFAULT_EVM_WRAPPER_INIT_CODE_HASH;
 
   struct CoreAssetL1Config {
     CanonicalDomain canonicalDomain;
@@ -99,6 +103,8 @@ contract L1InteropManager is Initializable, Config {
   error L1InteropManager_ReentrantCall();
   error L1InteropManager_ClaimNonceMismatch();
   error L1InteropManager_InsufficientClaim();
+  error L1InteropManager_DesertModeInactive();
+  error L1InteropManager_InvalidDesertWithdrawal();
 
   event AssetRegistered(uint32 indexed assetIndex, CanonicalDomain indexed canonicalDomain, address l1Token);
   event EvmTokenLinkInitiated(uint32 indexed assetIndex, address indexed evmToken);
@@ -187,10 +193,26 @@ contract L1InteropManager is Initializable, Config {
     DEFAULT_EVM_MINT_GATEWAY = _defaultEvmMintGateway;
     DEFAULT_L1_ESCROW_GATEWAY = _defaultL1EscrowGateway;
     DEFAULT_EVM_ESCROW_GATEWAY = _defaultEvmEscrowGateway;
+
+    // Keep wrapper creation code in init code; the deployed runtime only needs these hashes.
+    DEFAULT_L1_WRAPPER_INIT_CODE_HASH = TokenInteropLib.computeWrapperInitCodeHash(_defaultL1MintGateway);
+    DEFAULT_EVM_WRAPPER_INIT_CODE_HASH = TokenInteropLib.computeWrapperInitCodeHash(_defaultEvmMintGateway);
   }
 
-  // TODO: Initialize USDC with its selected gateway pair.
-  function initialize(bytes calldata) external virtual initializer {}
+  function initialize(bytes calldata data) external virtual initializer {
+    IGovernance governance = abi.decode(data, (IGovernance));
+    L1InteropManagerStorage storage $ = _getL1InteropManagerStorage();
+    $.governance = governance;
+    $.assetConfigs[NATIVE_ASSET_INDEX] = CoreAssetL1Config({
+      canonicalDomain: CanonicalDomain.L1,
+      l1Token: ETH_ADDRESS,
+      coreTokenAdmin: address(0),
+      extensionMultiplier: ETH_EXTENSION_MULTIPLIER,
+      tickSize: ETH_TICK_SIZE,
+      l1Gateway: address(0)
+    });
+    $.l1TokenToAssetIndex[ETH_ADDRESS] = NATIVE_ASSET_INDEX;
+  }
 
   function upgrade(bytes calldata) external {}
 
@@ -425,8 +447,14 @@ contract L1InteropManager is Initializable, Config {
 
     if (l1Gateway == DEFAULT_L1_ESCROW_GATEWAY) {
       if (evmGateway != DEFAULT_EVM_MINT_GATEWAY) revert L1InteropManager_EvmGatewayMustBeDefault();
-      if (expectedEvmWrapperToken != TokenInteropLib.computeCreate2Wrapper(DEFAULT_EVM_MINT_GATEWAY, bytes32(uint256(uint160(cfg.l1Token)))))
-        revert L1InteropManager_UnexpectedWrapperAddress();
+      if (
+        expectedEvmWrapperToken !=
+        TokenInteropLib.computeCreate2Wrapper({
+          mintGateway: DEFAULT_EVM_MINT_GATEWAY,
+          salt: _toSalt(cfg.l1Token),
+          initCodeHash: DEFAULT_EVM_WRAPPER_INIT_CODE_HASH
+        })
+      ) revert L1InteropManager_UnexpectedWrapperAddress();
     } else {
       if (cfg.coreTokenAdmin != $.evmApprovedTokenAdmin[expectedEvmWrapperToken]) revert L1InteropManager_NotEvmTokenAdmin();
     }
@@ -521,7 +549,10 @@ contract L1InteropManager is Initializable, Config {
 
     if (l1Gateway == DEFAULT_L1_MINT_GATEWAY) {
       if (evmGateway != DEFAULT_EVM_ESCROW_GATEWAY) revert L1InteropManager_EvmGatewayMustBeDefault();
-      if (expectedL1WrapperToken != TokenInteropLib.computeCreate2Wrapper(l1Gateway, _toSalt(evmToken))) {
+      if (
+        expectedL1WrapperToken !=
+        TokenInteropLib.computeCreate2Wrapper({mintGateway: l1Gateway, salt: _toSalt(evmToken), initCodeHash: DEFAULT_L1_WRAPPER_INIT_CODE_HASH})
+      ) {
         revert L1InteropManager_UnexpectedWrapperAddress();
       }
     } else {
@@ -692,6 +723,24 @@ contract L1InteropManager is Initializable, Config {
 
   function receiveFromCore(uint32 assetIndex, address to, uint128 baseAmount) external onlyCoreSystem {
     _receiveFromCore(assetIndex, to, baseAmount);
+  }
+
+  /// @notice Fulfill a desert-mode withdrawal authorized by the EVM desert STF.
+  /// @dev The STF validates the frozen Core balance and spend accounting before
+  /// DesertModeManager initiates the authenticated EVM-to-L1 call.
+  function receiveDesertWithdrawal(uint32 assetIndex, address to, uint128 baseAmount) external nonReentrant {
+    if (msg.sender != ZK_LIGHTER.l1CallProxy() || ZK_LIGHTER.l2Sender() != DESERT_MODE_MANAGER_ADDR) {
+      revert L1InteropManager_CallerNotAuthorized();
+    }
+    if (!IZkLighterDesertMode(address(ZK_LIGHTER)).desertMode()) revert L1InteropManager_DesertModeInactive();
+    if (to == address(0)) revert TokenInteropLib.TokenInteropLib_RecipientAddressInvalid();
+    if (baseAmount == 0 || baseAmount > MAX_WITHDRAWAL_BASE_AMOUNT) revert L1InteropManager_InvalidDesertWithdrawal();
+
+    if (assetIndex == NATIVE_ASSET_INDEX) {
+      ZK_LIGHTER.payEvmAccountEthRefund(to, baseAmount);
+    } else {
+      _receiveFromCore(assetIndex, to, baseAmount);
+    }
   }
 
   /// @notice Credit an L1 refund owned by an EVM address when Core cannot refund

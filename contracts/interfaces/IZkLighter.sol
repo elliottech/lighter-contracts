@@ -44,6 +44,33 @@ interface IZkLighter is IEvents {
     bytes32 evmL1CallsRoot;
   }
 
+  /// @dev Stored-batch format used by ZkLighter before the EVM migration.
+  struct LegacyStoredBatchInfo {
+    uint64 batchNumber;
+    uint64 endBlockNumber;
+    uint32 batchSize;
+    uint64 startTimestamp;
+    uint64 endTimestamp;
+    uint32 priorityRequestCount;
+    bytes32 prefixPriorityRequestHash;
+    bytes32 onChainOperationsHash;
+    bytes32 stateRoot;
+    bytes32 validiumRoot;
+    bytes32 commitment;
+  }
+
+  /// @dev One-time state needed to move a live pre-EVM ZkLighter proxy onto
+  /// the EVM-aware batch format. Fresh deployments pass empty migration data.
+  struct MigrationParameters {
+    LegacyStoredBatchInfo legacyBatch;
+    bytes32 genesisEvmBlockhash;
+    uint32 maxGasLimit;
+    uint112 baseFeeOverhead;
+    uint112 baseFeeScalar;
+    uint112 blobBaseFeeOverhead;
+    uint112 blobBaseFeeScalar;
+  }
+
   struct DesertBatchInfo {
     bytes32 newStateRoot;
     // EVM
@@ -61,6 +88,7 @@ interface IZkLighter is IEvents {
     bytes32 toEvmWriteStreamRoot;
     bytes32 toCoreWriteStreamRoot;
     uint64 latestParentCoreBlockNumber;
+    uint64 coreL1CallNextNonce;
   }
 
   /// @notice Thrown when given commit batch data is inconsistent with the last stored batch
@@ -119,6 +147,12 @@ interface IZkLighter is IEvents {
 
   /// @notice Thrown when the upgrade parameters are invalid
   error ZkLighter_InvalidUpgradeParameters();
+
+  /// @notice Thrown when the legacy batch pipeline is not caught up for migration.
+  error ZkLighter_MigrationPipelineNotCaughtUp();
+
+  /// @notice Thrown when the supplied legacy stored-batch preimage does not match storage.
+  error ZkLighter_LegacyStoredBatchInfoMismatch();
 
   /// @notice Thrown when requested amount is greater than the pending balance
   error ZkLighter_InvalidWithdrawAmount();
@@ -341,6 +375,7 @@ interface IZkLighter is IEvents {
   function l1CallStatus(bytes32 l1CallHash) external view returns (ExtendableStorage.L1CallStatus);
 
   /// @notice Fulfills a Core-originated L1 call whose hash batch execution persisted.
+  /// @param l2Sender_ The Core system address.
   function fulfillCoreL1Call(address l2Sender_, address target, uint256 value, uint256 msgNonce, bytes calldata data) external;
 
   /// @notice Fulfills an EVM-originated L1 call committed by an executed batch.

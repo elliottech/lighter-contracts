@@ -7,12 +7,17 @@ import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Ini
 import {Config} from "../Config.sol";
 import {IGovernance} from "../interfaces/IGovernance.sol";
 import {IZkLighter} from "../interfaces/IZkLighter.sol";
+import {IZkLighterDesertMode} from "../interfaces/IZkLighterDesertMode.sol";
+import {IEvmToCoreEntrypoint} from "../interfaces/IEvmToCoreEntrypoint.sol";
+import {EVM_TO_CORE_ENTRYPOINT_ADDR, MAX_EVM_TX_GAS_LIMIT} from "../Constants.sol";
+import {CanonicalDomain} from "../interop/TokenInteropLib.sol";
 import {Bytes} from "../lib/Bytes.sol";
 import {TxTypes} from "../lib/TxTypes.sol";
 
 /// @notice Core-facing L1 messaging module.
 /// @dev Governance and user actions that enqueue Core priority requests live here,
-/// and the corresponding events are emitted from this contract.
+/// and the corresponding events are emitted from this contract. Desert-mode
+/// EVM-native sendToEvm requests use the EVM priority queue instead.
 contract L1CoreMessaging is Initializable, Config, IL1CoreMessaging {
   event Deposit(uint48 toAccountIndex, address toAddress, bool isL1Account, uint32 assetIndex, TxTypes.RouteType routeType, uint128 baseAmount);
   event ChangePubKey(uint48 accountIndex, uint8 apiKeyIndex, bytes pubKey);
@@ -35,6 +40,9 @@ contract L1CoreMessaging is Initializable, Config, IL1CoreMessaging {
   event WithdrawToL1Address(uint48 accountIndex, uint32 assetIndex, address l1Recipient, TxTypes.RouteType routeType, uint64 baseAmount);
   event TreasuryUpdate(address newTreasury);
   event InsuranceFundOperatorUpdate(address newInsuranceFundOperator);
+  event CoreMessagingStateMigrated(uint48 lastAccountIndex, address treasury, address insuranceFundOperator, address governance);
+
+  address private immutable l1CoreMessagingImplementation = address(this);
 
   IZkLighter public immutable ZK_LIGHTER;
   IL1InteropManager public immutable INTEROP_MANAGER;
@@ -72,6 +80,10 @@ contract L1CoreMessaging is Initializable, Config, IL1CoreMessaging {
   error L1CoreMessaging_InvalidIndexPriceDivider();
   error L1CoreMessaging_InvalidMarginParameters();
   error L1CoreMessaging_InvalidAssetDecimals();
+  error L1CoreMessaging_OnlyProxyCanCallUpgrade();
+  error L1CoreMessaging_AlreadyMigrated();
+  error L1CoreMessaging_InvalidSystemAddresses();
+  error L1CoreMessaging_AssetNotEvmNative();
 
   enum MarketStatus {
     NONE,
@@ -107,7 +119,37 @@ contract L1CoreMessaging is Initializable, Config, IL1CoreMessaging {
     INTEROP_MANAGER = _interopManager;
   }
 
-  function upgrade(bytes calldata) external {}
+  /// @notice Migrates the account-index boundary and system roles from the legacy proxy.
+  function upgrade(bytes calldata args) external {
+    if (address(this) == l1CoreMessagingImplementation) revert L1CoreMessaging_OnlyProxyCanCallUpgrade();
+    CoreMessagingStorage storage $ = _getCoreMessagingStorage();
+    if ($.migrationLastAccountIndex != 0) revert L1CoreMessaging_AlreadyMigrated();
+
+    (address initialTreasury, address initialInsuranceFundOperator, address governance) = abi.decode(args, (address, address, address));
+    uint48 migrationLastAccountIndex = ZK_LIGHTER.DEPRECATED_lastAccountIndex();
+    if (initialTreasury == address(0) || initialInsuranceFundOperator == address(0) || governance == address(0)) {
+      revert L1CoreMessaging_ZeroAddress();
+    }
+    if (
+      initialTreasury == initialInsuranceFundOperator ||
+      !_hasCode(governance) ||
+      migrationLastAccountIndex < MAX_SYSTEM_ACCOUNT_INDEX ||
+      migrationLastAccountIndex > MAX_L1_ACCOUNT_INDEX
+    ) {
+      revert L1CoreMessaging_InvalidSystemAddresses();
+    }
+
+    $.governance = IGovernance(governance);
+    $.migrationLastAccountIndex = migrationLastAccountIndex;
+    $.lastAccountIndex = migrationLastAccountIndex;
+
+    if (_getAccountIndexFromAddress(initialTreasury) != NIL_ACCOUNT_INDEX) revert L1CoreMessaging_AddressInUse();
+    if (_getAccountIndexFromAddress(initialInsuranceFundOperator) != NIL_ACCOUNT_INDEX) revert L1CoreMessaging_AddressInUse();
+
+    $.treasury = initialTreasury;
+    $.insuranceFundOperator = initialInsuranceFundOperator;
+    emit CoreMessagingStateMigrated(migrationLastAccountIndex, initialTreasury, initialInsuranceFundOperator, governance);
+  }
 
   /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
   /*               L1InteropManager-Only Functions              */
@@ -788,26 +830,45 @@ contract L1CoreMessaging is Initializable, Config, IL1CoreMessaging {
   /// the EVM recipient via an exogenous transaction on Lighter EVM. Debit
   /// may target the caller's master or any of its sub-accounts; authorization
   /// is proven by resolving the master from msg.sender.
+  /// @dev In desert mode, EVM-native exits go through the EVM priority queue.
+  /// Desert mode sets the EVM priority fee to zero.
   function sendToEvm(uint48 _accountIndex, uint32 _assetIndex, address _evmRecipient, TxTypes.RouteType _routeType, uint64 _baseAmount) external {
     if (_accountIndex > MAX_ACCOUNT_INDEX) {
       revert L1CoreMessaging_InvalidAccountIndex();
     }
     if (!_isAssetRegistered(_assetIndex)) revert L1CoreMessaging_AssetNotActive();
-    if (_baseAmount == 0) revert L1CoreMessaging_InvalidBaseAmount();
+    if (_baseAmount == 0 || _baseAmount > MAX_WITHDRAWAL_BASE_AMOUNT) revert L1CoreMessaging_InvalidBaseAmount();
     if (_evmRecipient == address(0)) revert L1CoreMessaging_ZeroAddress();
 
     uint48 _masterAccountIndex = _getAccountIndexFromAddress(msg.sender);
     if (_masterAccountIndex == NIL_ACCOUNT_INDEX) revert L1CoreMessaging_AccountIsNotRegistered();
 
-    bytes memory pubData = TxTypes.writeSendToEvmPubDataForPriorityQueue({
-      accountIndex: _accountIndex,
-      masterAccountIndex: _masterAccountIndex,
-      assetIndex: _assetIndex,
-      evmRecipient: _evmRecipient,
-      routeType: _routeType,
-      baseAmount: _baseAmount
-    });
-    _addPriorityRequest(msg.sender, TxTypes.PriorityPubDataTypeL1SendToEvm, pubData, pubData);
+    if (IZkLighterDesertMode(address(ZK_LIGHTER)).desertMode()) {
+      if (INTEROP_MANAGER.getAssetConfig(_assetIndex).canonicalDomain != CanonicalDomain.EVM) revert L1CoreMessaging_AssetNotEvmNative();
+      // Desert priority fees are zero, so use the maximum gas limit for reliable execution.
+      ZK_LIGHTER.addEvmPriorityRequest({
+        to: EVM_TO_CORE_ENTRYPOINT_ADDR,
+        value: 0,
+        depositAmount: 0,
+        gasLimit: MAX_EVM_TX_GAS_LIMIT,
+        isCreation: false,
+        refundAddress: msg.sender,
+        data: abi.encodeCall(
+          IEvmToCoreEntrypoint.sendToEvmFromL1,
+          (_accountIndex, _masterAccountIndex, _assetIndex, _evmRecipient, _routeType, _baseAmount)
+        )
+      });
+    } else {
+      bytes memory pubData = TxTypes.writeSendToEvmPubDataForPriorityQueue({
+        accountIndex: _accountIndex,
+        masterAccountIndex: _masterAccountIndex,
+        assetIndex: _assetIndex,
+        evmRecipient: _evmRecipient,
+        routeType: _routeType,
+        baseAmount: _baseAmount
+      });
+      _addPriorityRequest(msg.sender, TxTypes.PriorityPubDataTypeL1SendToEvm, pubData, pubData);
+    }
     emit SendToEvm(_accountIndex, _assetIndex, _evmRecipient, _routeType, _baseAmount);
   }
 

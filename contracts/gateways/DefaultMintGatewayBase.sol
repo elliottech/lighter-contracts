@@ -97,7 +97,12 @@ abstract contract DefaultMintGatewayBase is Initializable, IMintGateway, IBeacon
 
   /// @notice Computes the deterministic CREATE2 address for a wrapped token.
   function computeTokenAddress(address _externalToken) public view returns (address) {
-    return TokenInteropLib.computeCreate2Wrapper(address(this), _salt(_externalToken));
+    return
+      TokenInteropLib.computeCreate2Wrapper({
+        mintGateway: address(this),
+        salt: _salt(_externalToken),
+        initCodeHash: TokenInteropLib.computeWrapperInitCodeHash(address(this))
+      });
   }
 
   function _salt(address token) internal pure returns (bytes32 s) {

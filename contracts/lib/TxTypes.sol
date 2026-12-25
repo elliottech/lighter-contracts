@@ -72,26 +72,14 @@ library TxTypes {
 
   /// @notice Serialize deposit pubData
   /// Layout: type(1) | accountIndex(6) | toAddress(20) | assetIndex(4) | routeType(1) | baseAmount(8) = 40 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeDepositPubDataForPriorityQueue(
     uint48 accountIndex,
     address toAddress,
     uint32 assetIndex,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x28)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1Deposit)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0x60, toAddress))
-      mstore(add(ptr, 0x1b), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x1f), shl(0xf8, routeType))
-      mstore(add(ptr, 0x20), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x48))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1Deposit, accountIndex, toAddress, assetIndex, routeType, baseAmount);
   }
 
   /// @notice Read deposit fields from calldata for desert mode cancellation
@@ -106,24 +94,13 @@ library TxTypes {
 
   /// @notice Serialize an L1-funded deposit to an EVM-controlled Core account.
   /// Layout: type(1) | evmAddress(20) | assetIndex(4) | routeType(1) | baseAmount(8) = 34 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeDepositToEvmAccountPubDataForPriorityQueue(
     address evmAddress,
     uint32 assetIndex,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x22)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1DepositToEvmAccount)
-      mstore(add(ptr, 0x01), shl(0x60, evmAddress))
-      mstore(add(ptr, 0x15), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x19), shl(0xf8, routeType))
-      mstore(add(ptr, 0x1a), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x42))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1DepositToEvmAccount, evmAddress, assetIndex, routeType, baseAmount);
   }
 
   /// @notice Read an EVM-account deposit from calldata for desert mode cancellation.
@@ -137,26 +114,14 @@ library TxTypes {
 
   /// @notice Serialize withdraw pubData
   /// Layout: type(1) | accountIndex(6) | masterAccountIndex(6) | assetIndex(4) | routeType(1) | baseAmount(8) = 26 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeWithdrawPubDataForPriorityQueue(
     uint48 accountIndex,
     uint48 masterAccountIndex,
     uint32 assetIndex,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x1a)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1Withdraw)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(add(ptr, 0x0d), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x11), shl(0xf8, routeType))
-      mstore(add(ptr, 0x12), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x3a))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1Withdraw, accountIndex, masterAccountIndex, assetIndex, routeType, baseAmount);
   }
 
   uint8 internal constant PACKED_COMMON_PERPS_DATA_BYTES = 55;
@@ -203,24 +168,12 @@ library TxTypes {
 
   /// @notice Serialize create order book pubData, it does not include metadata
   /// Layout: type(1) | marketIndex(2) | marketType(1) | marketData(N) = 4+N bytes
-  /// @param marketType Caller must provide an in-bounds MarketType enum value.
   function writeCreateMarketPubDataForPriorityQueue(
     uint16 marketIndex,
     MarketType marketType,
     bytes calldata marketData
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      let dataLen := marketData.length
-      let totalLen := add(0x04, dataLen)
-      buf := mload(0x40)
-      mstore(buf, totalLen)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1CreateMarket)
-      mstore(add(ptr, 0x01), shl(0xf0, marketIndex))
-      mstore(add(ptr, 0x03), shl(0xf8, marketType))
-      calldatacopy(add(ptr, 0x04), marketData.offset, dataLen)
-      mstore(0x40, add(buf, add(totalLen, 0x20)))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1CreateMarket, marketIndex, marketType, marketData);
   }
 
   /// @notice Serialize create order book pubData, includes metadata
@@ -230,20 +183,8 @@ library TxTypes {
     uint8 size_decimals,
     uint8 price_decimals,
     bytes32 symbol
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      let dataLen := mload(_data)
-      let totalLen := add(dataLen, 0x22)
-      buf := mload(0x40)
-      mstore(buf, totalLen)
-      let dst := add(buf, 0x20)
-      mcopy(dst, add(_data, 0x20), dataLen)
-      let tail := add(dst, dataLen)
-      mstore8(tail, size_decimals)
-      mstore(add(tail, 0x01), shl(0xf8, price_decimals))
-      mstore(add(tail, 0x02), symbol)
-      mstore(0x40, add(buf, add(totalLen, 0x20)))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(_data, size_decimals, price_decimals, symbol);
   }
 
   struct UpdateMarket {
@@ -270,24 +211,12 @@ library TxTypes {
 
   /// @notice Serialize update order book pubData
   /// Layout: type(1) | marketIndex(2) | marketType(1) | marketData(N) = 4+N bytes
-  /// @param marketType Caller must provide an in-bounds MarketType enum value.
   function writeUpdateMarketPubDataForPriorityQueue(
     uint16 marketIndex,
     MarketType marketType,
     bytes calldata marketData
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      let dataLen := marketData.length
-      let totalLen := add(0x04, dataLen)
-      buf := mload(0x40)
-      mstore(buf, totalLen)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1UpdateMarket)
-      mstore(add(ptr, 0x01), shl(0xf0, marketIndex))
-      mstore(add(ptr, 0x03), shl(0xf8, marketType))
-      calldatacopy(add(ptr, 0x04), marketData.offset, dataLen)
-      mstore(0x40, add(buf, add(totalLen, 0x20)))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1UpdateMarket, marketIndex, marketType, marketData);
   }
 
   /// @notice Serialize create order pubData
@@ -300,21 +229,8 @@ library TxTypes {
     uint32 price,
     uint8 isAsk,
     uint8 orderType
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x1b)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1CreateOrder)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(add(ptr, 0x0d), shl(0xf0, marketIndex))
-      mstore(add(ptr, 0x0f), shl(0xd0, baseAmount))
-      mstore(add(ptr, 0x15), shl(0xe0, price))
-      mstore(add(ptr, 0x19), shl(0xf8, isAsk))
-      mstore(add(ptr, 0x1a), shl(0xf8, orderType))
-      mstore(0x40, add(buf, 0x3b))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1CreateOrder, accountIndex, masterAccountIndex, marketIndex, baseAmount, price, isAsk, orderType);
   }
 
   /// @notice Serialize burn shares pubData
@@ -324,32 +240,14 @@ library TxTypes {
     uint48 masterAccountIndex,
     uint48 publicPoolIndex,
     uint64 sharesAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x1b)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1BurnShares)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(add(ptr, 0x0d), shl(0xd0, publicPoolIndex))
-      mstore(add(ptr, 0x13), shl(0xc0, sharesAmount))
-      mstore(0x40, add(buf, 0x3b))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1BurnShares, accountIndex, masterAccountIndex, publicPoolIndex, sharesAmount);
   }
 
   /// @notice Serialize cancel all orders pubData
   /// Layout: type(1) | accountIndex(6) | masterAccountIndex(6) = 13 bytes
-  function writeCancelAllOrdersPubDataForPriorityQueue(uint48 accountIndex, uint48 masterAccountIndex) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x0d)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1CancelAllOrders)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(0x40, add(buf, 0x2d))
-    }
+  function writeCancelAllOrdersPubDataForPriorityQueue(uint48 accountIndex, uint48 masterAccountIndex) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1CancelAllOrders, accountIndex, masterAccountIndex);
   }
 
   /// @notice Serialize change pub key pubData
@@ -359,20 +257,8 @@ library TxTypes {
     uint48 masterAccountIndex,
     uint8 apiKeyIndex,
     bytes calldata pubKey
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      let dataLen := pubKey.length
-      let totalLen := add(0x0e, dataLen)
-      buf := mload(0x40)
-      mstore(buf, totalLen)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1ChangePubKey)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(add(ptr, 0x0d), shl(0xf8, apiKeyIndex))
-      calldatacopy(add(ptr, 0x0e), pubKey.offset, dataLen)
-      mstore(0x40, add(buf, add(totalLen, 0x20)))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1ChangePubKey, accountIndex, masterAccountIndex, apiKeyIndex, pubKey);
   }
 
   struct SetSystemConfig {
@@ -496,7 +382,6 @@ library TxTypes {
 
   /// @notice Serialize sendToEvm pubData
   /// Layout: type(1) | accountIndex(6) | masterAccountIndex(6) | assetIndex(4) | evmRecipient(20) | routeType(1) | baseAmount(8) = 46 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeSendToEvmPubDataForPriorityQueue(
     uint48 accountIndex,
     uint48 masterAccountIndex,
@@ -504,25 +389,12 @@ library TxTypes {
     address evmRecipient,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x2e)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1SendToEvm)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(add(ptr, 0x0d), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x11), shl(0x60, evmRecipient))
-      mstore(add(ptr, 0x25), shl(0xf8, routeType))
-      mstore(add(ptr, 0x26), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x4e))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(PriorityPubDataTypeL1SendToEvm, accountIndex, masterAccountIndex, assetIndex, evmRecipient, routeType, baseAmount);
   }
 
   /// @notice Serialize withdrawToL1Address pubData
   /// Layout: type(1) | accountIndex(6) | masterAccountIndex(6) | assetIndex(4) | l1Recipient(20) | routeType(1) | baseAmount(8) = 46 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeWithdrawToL1AddressPubDataForPriorityQueue(
     uint48 accountIndex,
     uint48 masterAccountIndex,
@@ -530,20 +402,9 @@ library TxTypes {
     address l1Recipient,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x2e)
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, PriorityPubDataTypeL1WithdrawToL1Address)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xd0, masterAccountIndex))
-      mstore(add(ptr, 0x0d), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x11), shl(0x60, l1Recipient))
-      mstore(add(ptr, 0x25), shl(0xf8, routeType))
-      mstore(add(ptr, 0x26), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x4e))
-    }
+  ) internal pure returns (bytes memory) {
+    return
+      abi.encodePacked(PriorityPubDataTypeL1WithdrawToL1Address, accountIndex, masterAccountIndex, assetIndex, l1Recipient, routeType, baseAmount);
   }
 
   /*´:°•.°+.*•´.*:˚.°*.˚•´.°:°•.°•.*•´.*:˚.°*.˚•´.°:°•.°+.*•´.*:*/
@@ -559,6 +420,7 @@ library TxTypes {
   uint8 constant EvmWriteTypeSendToEvm = 0x46;
   uint8 constant EvmWriteTypeBurnShares = 0x47;
   uint8 constant EvmWriteTypeWithdrawToL1Address = 0x48;
+  uint8 constant EvmWriteTypeL1SendToEvm = 0x49;
 
   /// @notice Serialize EVM change pubkey request
   /// Layout: type(1) | accountIndex(6) | apiKeyIndex(1) | pubKey(N)
@@ -567,11 +429,10 @@ library TxTypes {
   }
 
   /// @notice Serialize EVM create order request
-  /// Layout: type(1) | accountIndex(6) | marketIndex(2) | clientOrderIndex(6) | orderType(1) | timeInForce(1) | orderExpiry(8) | amount(6) | price(4) | isAsk(1) | reduceOnly(1) | triggerPrice(4) = 41 bytes
+  /// Layout: type(1) | accountIndex(6) | marketIndex(2) | orderType(1) | timeInForce(1) | orderExpiry(8) | amount(6) | price(4) | isAsk(1) | reduceOnly(1) | triggerPrice(4) = 35 bytes
   function writeEvmCreateOrder(
     uint48 accountIndex,
     uint16 marketIndex,
-    uint48 clientOrderIndex,
     uint8 orderType,
     uint8 timeInForce,
     uint64 orderExpiry,
@@ -580,76 +441,45 @@ library TxTypes {
     bool isAsk,
     bool reduceOnly,
     uint32 triggerPrice
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x29) // 41 bytes
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, EvmWriteTypeCreateOrder)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex)) // 6 bytes
-      mstore(add(ptr, 0x07), shl(0xf0, marketIndex)) // 2 bytes
-      mstore(add(ptr, 0x09), shl(0xd0, clientOrderIndex)) // 6 bytes
-      mstore(add(ptr, 0x0f), shl(0xf8, orderType)) // 1 byte
-      mstore(add(ptr, 0x10), shl(0xf8, timeInForce)) // 1 byte
-      mstore(add(ptr, 0x11), shl(0xc0, orderExpiry)) // 8 bytes
-      mstore(add(ptr, 0x19), shl(0xd0, amount)) // 6 bytes
-      mstore(add(ptr, 0x1f), shl(0xe0, price)) // 4 bytes
-      mstore8(add(ptr, 0x23), iszero(iszero(isAsk))) // 1 byte (coerced to 0 or 1)
-      mstore8(add(ptr, 0x24), iszero(iszero(reduceOnly))) // 1 byte (coerced to 0 or 1)
-      mstore(add(ptr, 0x25), shl(0xe0, triggerPrice)) // 4 bytes
-      mstore(0x40, add(buf, 0x49))
-    }
+  ) internal pure returns (bytes memory) {
+    return
+      abi.encodePacked(
+        EvmWriteTypeCreateOrder,
+        accountIndex,
+        marketIndex,
+        orderType,
+        timeInForce,
+        orderExpiry,
+        amount,
+        price,
+        isAsk,
+        reduceOnly,
+        triggerPrice
+      );
   }
 
   /// @notice Serialize EVM cancel order request
-  /// Layout: type(1) | accountIndex(6) | orderIndex(8) = 15 bytes
-  function writeEvmCancelOrder(uint48 accountIndex, uint64 orderIndex) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x0f) // 15 bytes
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, EvmWriteTypeCancelOrder)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xc0, orderIndex)) // 8 bytes, shift = 256-64 = 192 = 0xc0
-      mstore(0x40, add(buf, 0x2f))
-    }
+  /// Layout: type(1) | accountIndex(6) | createReqId(8) = 15 bytes.
+  function writeEvmCancelOrder(uint48 accountIndex, uint64 createReqId) internal pure returns (bytes memory) {
+    return abi.encodePacked(EvmWriteTypeCancelOrder, accountIndex, createReqId);
   }
 
   /// @notice Serialize EVM cancel all orders request
   /// Layout: type(1) | accountIndex(6) = 7 bytes
-  function writeEvmCancelAllOrders(uint48 accountIndex) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x07) // 7 bytes
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, EvmWriteTypeCancelAllOrders)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(0x40, add(buf, 0x27))
-    }
+  function writeEvmCancelAllOrders(uint48 accountIndex) internal pure returns (bytes memory) {
+    return abi.encodePacked(EvmWriteTypeCancelAllOrders, accountIndex);
   }
 
   /// @notice Serialize EVM send to core request
   /// Layout: type(1) | assetIndex(4) | to(20) | isL1Account(1) | routeType(1) | baseAmount(8) = 35 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeEvmSendToCore(
     uint32 assetIndex,
     address to,
     bool isL1Account,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x23) // 35 bytes
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, EvmWriteTypeSendToCore)
-      mstore(add(ptr, 0x01), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x05), shl(0x60, to))
-      mstore8(add(ptr, 0x19), iszero(iszero(isL1Account)))
-      mstore8(add(ptr, 0x1a), routeType)
-      mstore(add(ptr, 0x1b), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x43))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(EvmWriteTypeSendToCore, assetIndex, to, isL1Account, routeType, baseAmount);
   }
 
   /// @notice Serialize EVM finalize EVM link request (0x45)
@@ -660,26 +490,14 @@ library TxTypes {
 
   /// @notice Serialize EVM send to EVM request (0x46)
   /// Layout: type(1) | accountIndex(6) | assetIndex(4) | evmRecipient(20) | routeType(1) | baseAmount(8) = 40 bytes
-  /// @param routeType Caller must provide an in-bounds RouteType enum value.
   function writeEvmSendToEvm(
     uint48 accountIndex,
     uint32 assetIndex,
     address evmRecipient,
     RouteType routeType,
     uint64 baseAmount
-  ) internal pure returns (bytes memory buf) {
-    assembly {
-      buf := mload(0x40)
-      mstore(buf, 0x28) // 40 bytes
-      let ptr := add(buf, 0x20)
-      mstore8(ptr, EvmWriteTypeSendToEvm)
-      mstore(add(ptr, 0x01), shl(0xd0, accountIndex))
-      mstore(add(ptr, 0x07), shl(0xe0, assetIndex))
-      mstore(add(ptr, 0x0b), shl(0x60, evmRecipient))
-      mstore8(add(ptr, 0x1f), routeType)
-      mstore(add(ptr, 0x20), shl(0xc0, baseAmount))
-      mstore(0x40, add(buf, 0x48))
-    }
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(EvmWriteTypeSendToEvm, accountIndex, assetIndex, evmRecipient, routeType, baseAmount);
   }
 
   /// @notice Serialize EVM burn shares request (0x47)
@@ -698,5 +516,18 @@ library TxTypes {
     uint64 baseAmount
   ) internal pure returns (bytes memory) {
     return abi.encodePacked(EvmWriteTypeWithdrawToL1Address, accountIndex, assetIndex, l1Recipient, routeType, baseAmount);
+  }
+
+  /// @notice Serialize an L1-authorized send to EVM through the EVM write stream (0x49).
+  /// Layout: type(1) | accountIndex(6) | masterAccountIndex(6) | assetIndex(4) | evmRecipient(20) | routeType(1) | baseAmount(8) = 46 bytes
+  function writeEvmL1SendToEvm(
+    uint48 accountIndex,
+    uint48 masterAccountIndex,
+    uint32 assetIndex,
+    address evmRecipient,
+    RouteType routeType,
+    uint64 baseAmount
+  ) internal pure returns (bytes memory) {
+    return abi.encodePacked(EvmWriteTypeL1SendToEvm, accountIndex, masterAccountIndex, assetIndex, evmRecipient, routeType, baseAmount);
   }
 }

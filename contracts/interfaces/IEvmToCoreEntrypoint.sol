@@ -13,9 +13,18 @@ interface IEvmToCoreEntrypoint {
     uint8 timeInForce;
     bool isAsk;
     bool reduceOnly;
-    uint48 clientOrderIndex;
     uint64 orderExpiry;
   }
+
+  /// @notice Desert-mode L1 request, authenticated by the aliased L1CoreMessaging.
+  function sendToEvmFromL1(
+    uint48 accountIndex,
+    uint48 masterAccountIndex,
+    uint32 assetIndex,
+    address evmRecipient,
+    TxTypes.RouteType routeType,
+    uint64 baseAmount
+  ) external returns (uint64 reqId);
 
   // EvmInteropManager-only
   function registerSendToEvm(
@@ -41,7 +50,6 @@ interface IEvmToCoreEntrypoint {
   function createOrder(
     uint48 accountIndex,
     uint16 marketIndex,
-    uint48 clientOrderIndex,
     uint8 orderType,
     uint8 timeInForce,
     uint64 orderExpiry,
@@ -52,7 +60,8 @@ interface IEvmToCoreEntrypoint {
     uint32 triggerPrice
   ) external returns (uint64 reqId);
   function getOrderMetadata(uint64 reqId) external view returns (Order memory order);
-  function cancelOrder(uint48 accountIndex, uint64 orderIndex) external returns (uint64 reqId);
+  /// @notice Cancel a single order by the request ID of its successful Create Order write.
+  function cancelOrder(uint64 createReqId) external returns (uint64 reqId);
   function cancelAllOrders(uint48 accountIndex) external returns (uint64 reqId);
   function burnShares(uint48 accountIndex, uint48 publicPoolIndex, uint64 shareAmount) external returns (uint64 reqId);
   function withdrawToL1Address(

@@ -2,6 +2,7 @@
 pragma solidity 0.8.25;
 
 import {IEscrowGateway} from "../../interfaces/IEscrowGateway.sol";
+import {CoreAssetL1Config, IL1InteropManager} from "../../interfaces/IL1InteropManager.sol";
 import {IL1ReplayableMessenger} from "../../interfaces/IL1ReplayableMessenger.sol";
 import {IMintGateway} from "../../interfaces/IMintGateway.sol";
 import {IZkLighter} from "../../interfaces/IZkLighter.sol";
@@ -16,6 +17,7 @@ import {CctpOptions} from "./cctp/CctpTypes.sol";
 contract L1UsdcGateway is Initializable, IEscrowGateway {
   using SafeERC20 for IERC20;
 
+  uint32 private constant USDC_ASSET_INDEX = 3;
   uint256 private constant REENTRANCY_TSLOT = 0;
 
   address public immutable L1_USDC;
@@ -32,6 +34,7 @@ contract L1UsdcGateway is Initializable, IEscrowGateway {
   error L1UsdcGateway_InvalidAmount();
   error L1UsdcGateway_AmountMismatch();
   error L1UsdcGateway_InvalidRecipient();
+  error L1UsdcGateway_PairNotFinalized();
   error L1UsdcGateway_UnauthorizedUnlock();
   error L1UsdcGateway_ReentrantCall();
 
@@ -115,6 +118,9 @@ contract L1UsdcGateway is Initializable, IEscrowGateway {
   function _send(address to, uint256 amount, address refundAddress, uint256 gasLimit) private {
     if (amount == 0) revert L1UsdcGateway_InvalidAmount();
     if (to == address(0)) revert L1UsdcGateway_InvalidRecipient();
+
+    CoreAssetL1Config memory cfg = IL1InteropManager(L1_INTEROP_MANAGER).getAssetConfig(USDC_ASSET_INDEX);
+    if (cfg.l1Gateway != address(this)) revert L1UsdcGateway_PairNotFinalized();
 
     IERC20 usdc = IERC20(L1_USDC);
     uint256 balanceBefore = usdc.balanceOf(address(this));

@@ -47,11 +47,11 @@ library TokenInteropLib {
     if (!isCanonicalLocal) IMintGateway(localGateway).managerBurn(localToken, amount);
   }
 
-  /// @dev Cached creation code for BeaconProxy — avoids re-reading bytecode on every call.
-  bytes private constant BEACON_PROXY_CREATION_CODE = type(BeaconProxy).creationCode;
+  function computeWrapperInitCodeHash(address mintGateway) internal pure returns (bytes32) {
+    return keccak256(abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(mintGateway, "")));
+  }
 
-  function computeCreate2Wrapper(address mintGateway, bytes32 salt) internal pure returns (address) {
-    bytes32 initCodeHash = keccak256(abi.encodePacked(BEACON_PROXY_CREATION_CODE, abi.encode(mintGateway, "")));
+  function computeCreate2Wrapper(address mintGateway, bytes32 salt, bytes32 initCodeHash) internal pure returns (address) {
     return Create2.computeAddress(salt, initCodeHash, mintGateway);
   }
 

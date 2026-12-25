@@ -7,11 +7,8 @@ import {
   READ_CORE,
   STOP_LOSS_ORDER,
   TAKE_PROFIT_LIMIT_ORDER,
-  MAX_ORDER_TYPE,
   MAX_TIME_IN_FORCE,
-  MAX_ORDER_EXPIRY,
-  MIN_CLIENT_ORDER_INDEX,
-  MAX_ORDER_INDEX
+  MAX_ORDER_EXPIRY
 } from "../Constants.sol";
 import {IEvmToCoreEntrypoint} from "../interfaces/IEvmToCoreEntrypoint.sol";
 import {IEvmToCoreMessenger} from "../interfaces/IEvmToCoreMessenger.sol";
@@ -32,21 +29,25 @@ contract EvmToCoreEntrypoint is Config {
   error EvmToCoreEntrypoint_InvalidEvmToken();
   error EvmToCoreEntrypoint_InvalidCreateOrderParameters();
   error EvmToCoreEntrypoint_InvalidMarketIndex();
-  error EvmToCoreEntrypoint_InvalidOrderIndex();
   error EvmToCoreEntrypoint_InvalidShareAmount();
   error EvmToCoreEntrypoint_L1AccountDoesNotExist();
   error EvmToCoreEntrypoint_ReentrantCall();
   error EvmToCoreEntrypoint_UnknownOrder();
+  error EvmToCoreEntrypoint_InvalidL1CoreMessaging();
 
   IEvmToCoreMessenger public immutable EVM_TO_CORE_MESSENGER;
+  address public immutable L1_CORE_MESSAGING;
 
-  constructor(IEvmToCoreMessenger _evmToCoreMessenger) {
+  constructor(IEvmToCoreMessenger _evmToCoreMessenger, address _l1CoreMessaging) {
+    if (_l1CoreMessaging == address(0)) revert EvmToCoreEntrypoint_InvalidL1CoreMessaging();
     EVM_TO_CORE_MESSENGER = _evmToCoreMessenger;
+    L1_CORE_MESSAGING = _l1CoreMessaging;
   }
 
   /// @notice Extra gas burned on the first EVM-account send-to-Core deposit
   /// to each recipient address.
   uint256 internal constant FIRST_CORE_WRITE_GAS = 146_000;
+  uint160 private constant L1_TO_L2_ALIAS_OFFSET = uint160(0x1111000000000000000000000000000000001111);
 
   /// @custom:storage-location erc7201:lighter.storage.EvmToCoreEntrypoint
   struct EvmToCoreEntrypointStorage {
@@ -121,6 +122,10 @@ contract EvmToCoreEntrypoint is Config {
   /// @notice The immutable inputs to the `createOrder` write.
   /// @dev Reverts if `reqId` is not a Create Order write.
   function getOrderMetadata(uint64 reqId) external view returns (IEvmToCoreEntrypoint.Order memory order) {
+    return _getOrderMetadata(reqId);
+  }
+
+  function _getOrderMetadata(uint64 reqId) private view returns (IEvmToCoreEntrypoint.Order storage order) {
     order = _getEvmToCoreEntrypointStorage().orders[reqId];
     if (order.sender == address(0)) revert EvmToCoreEntrypoint_UnknownOrder();
   }
@@ -140,7 +145,6 @@ contract EvmToCoreEntrypoint is Config {
   function createOrder(
     uint48 accountIndex,
     uint16 marketIndex,
-    uint48 clientOrderIndex,
     uint8 orderType,
     uint8 timeInForce,
     uint64 orderExpiry,
@@ -154,15 +158,11 @@ contract EvmToCoreEntrypoint is Config {
     if (marketIndex > MAX_PERPS_MARKET_INDEX && (marketIndex < MIN_SPOT_MARKET_INDEX || marketIndex > MAX_SPOT_MARKET_INDEX)) {
       revert EvmToCoreEntrypoint_InvalidMarketIndex();
     }
-    if (orderType > MAX_ORDER_TYPE || timeInForce > MAX_TIME_IN_FORCE || orderExpiry > MAX_ORDER_EXPIRY || price < MIN_ORDER_PRICE) {
+    if (orderType > TAKE_PROFIT_LIMIT_ORDER || timeInForce > MAX_TIME_IN_FORCE || orderExpiry > MAX_ORDER_EXPIRY || price < MIN_ORDER_PRICE) {
       revert EvmToCoreEntrypoint_InvalidCreateOrderParameters();
     }
     bool isSpotMarket = marketIndex >= MIN_SPOT_MARKET_INDEX;
-    if (
-      (amount == 0 && !reduceOnly) ||
-      (isSpotMarket && reduceOnly) ||
-      (isSpotMarket && orderType >= STOP_LOSS_ORDER && orderType <= TAKE_PROFIT_LIMIT_ORDER)
-    ) {
+    if ((amount == 0 && !reduceOnly) || (isSpotMarket && (reduceOnly || orderType >= STOP_LOSS_ORDER))) {
       revert EvmToCoreEntrypoint_InvalidCreateOrderParameters();
     }
 
@@ -170,7 +170,6 @@ contract EvmToCoreEntrypoint is Config {
       bytes memory request = TxTypes.writeEvmCreateOrder(
         accountIndex,
         marketIndex,
-        clientOrderIndex,
         orderType,
         timeInForce,
         orderExpiry,
@@ -191,16 +190,13 @@ contract EvmToCoreEntrypoint is Config {
     order.timeInForce = timeInForce;
     order.isAsk = isAsk;
     order.reduceOnly = reduceOnly;
-    order.clientOrderIndex = clientOrderIndex;
     order.orderExpiry = orderExpiry;
   }
 
-  /// @param orderIndex Either a client order index or an order index, so it spans both ranges.
-  function cancelOrder(uint48 accountIndex, uint64 orderIndex) external nonReentrant returns (uint64 reqId) {
-    if (accountIndex <= MAX_L1_ACCOUNT_INDEX || accountIndex > MAX_ACCOUNT_INDEX) revert EvmToCoreEntrypoint_InvalidAccountIndex();
-    if (orderIndex < MIN_CLIENT_ORDER_INDEX || orderIndex > MAX_ORDER_INDEX) revert EvmToCoreEntrypoint_InvalidOrderIndex();
-
-    bytes memory request = TxTypes.writeEvmCancelOrder(accountIndex, orderIndex);
+  /// @notice Request cancellation by the Create Order request ID. Core resolves the order and authorizes the caller.
+  function cancelOrder(uint64 createReqId) external nonReentrant returns (uint64 reqId) {
+    uint48 accountIndex = _getOrderMetadata(createReqId).accountIndex;
+    bytes memory request = TxTypes.writeEvmCancelOrder(accountIndex, createReqId);
     reqId = EVM_TO_CORE_MESSENGER.writeToCore(msg.sender, request);
   }
 
@@ -256,6 +252,7 @@ contract EvmToCoreEntrypoint is Config {
     uint64 baseAmount
   ) external onlyEvmInteropManager returns (uint64 reqId) {
     if (assetIndex < MIN_ASSET_INDEX || assetIndex > MAX_ASSET_INDEX) revert EvmToCoreEntrypoint_InvalidAssetIndex();
+    if (baseAmount == 0 || baseAmount > MAX_DEPOSIT_CAP_TICKS) revert EvmToCoreEntrypoint_InvalidAmount();
     if (isL1Account) _requireExistingL1AccountOnCore(to);
     else _ensureRegistered(to);
 
@@ -278,6 +275,41 @@ contract EvmToCoreEntrypoint is Config {
 
     bytes memory request = TxTypes.writeEvmSendToEvm(accountIndex, assetIndex, evmRecipient, routeType, baseAmount);
     reqId = EVM_TO_CORE_MESSENGER.writeToCore(sender, request);
+  }
+
+  function _undoL1ToL2Alias(address sender) private pure returns (address l1Address) {
+    unchecked {
+      l1Address = address(uint160(sender) - L1_TO_L2_ALIAS_OFFSET);
+    }
+  }
+
+  /// @notice Register an L1-authorized send-to-EVM delivered by the EVM priority queue.
+  /// @dev The desert STF must verify account ownership, settle the frozen Core
+  /// balance, and debit desert spend accounting before deriving delivery. This
+  /// call only records the request; it cannot release tokens by itself.
+  function sendToEvmFromL1(
+    uint48 accountIndex,
+    uint48 masterAccountIndex,
+    uint32 assetIndex,
+    address evmRecipient,
+    TxTypes.RouteType routeType,
+    uint64 baseAmount
+  ) external nonReentrant returns (uint64 reqId) {
+    if (_undoL1ToL2Alias(msg.sender) != L1_CORE_MESSAGING) revert EvmToCoreEntrypoint_CallerNotAuthorized();
+    if (accountIndex > MAX_ACCOUNT_INDEX || masterAccountIndex > MAX_L1_ACCOUNT_INDEX) revert EvmToCoreEntrypoint_InvalidAccountIndex();
+    if (assetIndex < MIN_ASSET_INDEX || assetIndex > MAX_ASSET_INDEX) revert EvmToCoreEntrypoint_InvalidAssetIndex();
+    if (evmRecipient == address(0)) revert EvmToCoreEntrypoint_InvalidRecipient();
+    if (baseAmount == 0) revert EvmToCoreEntrypoint_InvalidAmount();
+
+    bytes memory request = TxTypes.writeEvmL1SendToEvm({
+      accountIndex: accountIndex,
+      masterAccountIndex: masterAccountIndex,
+      assetIndex: assetIndex,
+      evmRecipient: evmRecipient,
+      routeType: routeType,
+      baseAmount: baseAmount
+    });
+    reqId = EVM_TO_CORE_MESSENGER.writeToCore(msg.sender, request);
   }
 
   /// @notice Finalizes an EVM-native token link on Core. Called by

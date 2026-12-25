@@ -11,10 +11,13 @@ import "./interfaces/IZkLighter.sol";
 import "./lib/TxTypes.sol";
 import "./Storage.sol";
 import "./ExtendableStorage.sol";
-import {L2_SENDER_TOFFSET} from "./Constants.sol";
+import {L2_SENDER_TOFFSET, LIGHTER_CORE_SYSTEM_ADDR, MAX_EVM_TX_GAS_LIMIT} from "./Constants.sol";
 import {IL1CoreMessaging} from "./interfaces/IL1CoreMessaging.sol";
 import {IL1InteropManager, CoreAssetL1Config} from "./interfaces/IL1InteropManager.sol";
 import {IL1CallProxy} from "./interfaces/IL1CallProxy.sol";
+import {IDesertVerifier} from "./interfaces/IDesertVerifier.sol";
+import {IOpenVmZkLighterVerifier} from "./interfaces/IOpenVmZkLighterVerifier.sol";
+import {IZkLighterStateRootUpgradeVerifier} from "./interfaces/IZkLighterStateRootUpgradeVerifier.sol";
 
 /// @title zkLighter Additional Contract
 /// @notice zkLighter Contract delegates some of its functionality to this contract
@@ -26,15 +29,16 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
   error AdditionalZkLighter_L1CallHashNotReady();
   error AdditionalZkLighter_L1CallHashAlreadyExists();
   error AdditionalZkLighter_L1CallAlreadyFulfilled();
+  error AdditionalZkLighter_InvalidCoreL2Sender();
   error AdditionalZkLighter_L2SenderZero();
   error AdditionalZkLighter_L2SenderNotZero();
   error AdditionalZkLighter_CannotExecuteToSelf();
   error AdditionalZkLighter_BatchNotExecuted();
   error AdditionalZkLighter_NoEvmL1CallsRoot();
   error AdditionalZkLighter_InvalidEvmL1CallProof();
+  error AdditionalZkLighter_InvalidEvmL2Sender();
   error AdditionalZkLighter_InvalidPubdataLength();
   error AdditionalZkLighter_AssetNotActive();
-  error AdditionalZkLighter_GatewayNotSelected();
   error AdditionalZkLighter_RecipientAddressInvalid();
   error AdditionalZkLighter_InvalidDepositAmount();
   error AdditionalZkLighter_AmountMismatch();
@@ -50,6 +54,10 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
   error ZkLighter_TokenVaultInvalidAmount();
   error ZkLighter_TokenVaultInsufficientEscrow();
   error ZkLighter_TokenVaultBalanceShortfall();
+
+  bytes32 internal constant EMPTY_WRITE_STREAM_ROOT = 0x27ae5ba08d7291c96c8cbddcc148bf48a6d68c7974b94356f53754ef6171d757;
+
+  bytes32 internal constant EMPTY_WRITE_STREAM_HASH = keccak256(abi.encodePacked(EMPTY_WRITE_STREAM_ROOT, uint32(0), uint32(0)));
 
   event NewEvmPriorityRequest(
     uint64 indexed requestId,
@@ -68,9 +76,6 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
 
   uint256 private constant INTRINSIC_GAS_CONTRACT_CREATION = 32_000;
 
-  /// @dev EIP-7825 transaction gas ceiling enforced by the EVM.
-  uint32 private constant MAX_EVM_TX_GAS_LIMIT = 2 ** 24;
-
   /// @dev EIP-3860 maximum initcode size.
   uint256 private constant MAX_INITCODE_SIZE = 49_152;
 
@@ -82,6 +87,145 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
   modifier onlyCoreMessaging() {
     if (msg.sender != coreMessaging) revert AdditionalZkLighter_OnlyCoreMessaging();
     _;
+  }
+
+  /// @notice Applies the P1-to-P2 ZkLighter migration after being delegated
+  /// from ZkLighter.upgrade().
+  function upgrade(bytes calldata upgradeParameters) external nonReentrant {
+    (
+      ,
+      address _desertVerifier,
+      address _stateRootUpgradeVerifier,
+      address _coreMessaging,
+      address _desertBatchVerifier,
+      address _l1InteropManager,
+      address l1CallProxy_,
+      address[] memory _tokenVaultTokens,
+      bytes memory migrationData
+    ) = abi.decode(upgradeParameters, (address, address, address, address, address, address, address, address[], bytes));
+
+    if (_desertVerifier != address(0)) {
+      if (!_hasCode(_desertVerifier)) revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+      desertVerifier = IDesertVerifier(_desertVerifier);
+    }
+
+    if (_stateRootUpgradeVerifier != address(0)) {
+      if (!_hasCode(_stateRootUpgradeVerifier)) revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+      stateRootUpgradeVerifier = IZkLighterStateRootUpgradeVerifier(_stateRootUpgradeVerifier);
+    }
+
+    // No code check: P1 already has a CoreMessaging proxy, while fresh
+    // deployments may set a precomputed proxy address here.
+    if (_coreMessaging != address(0)) coreMessaging = _coreMessaging;
+
+    if (_desertBatchVerifier != address(0)) {
+      if (!_hasCode(_desertBatchVerifier)) revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+      desertBatchVerifier = IOpenVmZkLighterVerifier(_desertBatchVerifier);
+    }
+
+    if (l1CallProxy_ != address(0)) {
+      if (!_hasCode(l1CallProxy_) || IL1CallProxy(l1CallProxy_).ZK_LIGHTER() != address(this)) {
+        revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+      }
+      _l1CallProxy = l1CallProxy_;
+    }
+    if (_l1CallProxy == address(0)) revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+
+    if (_tokenVaultTokens.length != 0) {
+      if (_l1InteropManager == address(0)) revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+
+      // Credit L1InteropManager with the existing balances. The manager can
+      // transfer each token's escrow when its gateway is set.
+      uint256 tokenCount = _tokenVaultTokens.length;
+      for (uint256 i = 0; i < tokenCount; ++i) {
+        address token = _tokenVaultTokens[i];
+        if (!_hasCode(token)) revert IZkLighter.ZkLighter_InvalidUpgradeParameters();
+
+        uint256 balance = IERC20(token).balanceOf(address(this));
+        tokenVaultEscrowedTokens[_l1InteropManager][token] = balance;
+        emit TokenVaultBalanceMigrated(_l1InteropManager, token, balance);
+      }
+    }
+
+    if (migrationData.length != 0) {
+      IZkLighter.MigrationParameters memory migration = abi.decode(migrationData, (IZkLighter.MigrationParameters));
+      _migrateLegacyStoredBatch(migration.legacyBatch, migration.genesisEvmBlockhash);
+      _setGasParams(migration.maxGasLimit, migration.baseFeeOverhead, migration.baseFeeScalar);
+      blobBaseFeeOverhead = migration.blobBaseFeeOverhead;
+      blobBaseFeeScalar = migration.blobBaseFeeScalar;
+    }
+  }
+
+  function _migrateLegacyStoredBatch(IZkLighter.LegacyStoredBatchInfo memory legacyBatch, bytes32 genesisEvmBlockhash) private {
+    if (
+      committedBatchesCount != verifiedBatchesCount ||
+      verifiedBatchesCount != executedBatchesCount ||
+      openPriorityRequestCount != 0 ||
+      pendingOnChainBatchesCount != 0 ||
+      lastVerifiedStateRoot != stateRoot ||
+      lastVerifiedValidiumRoot != validiumRoot ||
+      legacyBatch.endBlockNumber != lastVerifiedEndBlockNumber
+    ) {
+      revert IZkLighter.ZkLighter_MigrationPipelineNotCaughtUp();
+    }
+
+    uint64 batchNumber = committedBatchesCount;
+    bytes32 legacyStoredBatchHash = keccak256(abi.encode(legacyBatch));
+    if (genesisEvmBlockhash == bytes32(0) || legacyBatch.batchNumber != batchNumber || storedBatchHashes[batchNumber] != legacyStoredBatchHash) {
+      revert IZkLighter.ZkLighter_LegacyStoredBatchInfoMismatch();
+    }
+
+    bytes32 migratedCoreStateRoot = stateRoot;
+    // Legacy batches precede the first V2 Core L1 call.
+    bytes32 migratedStateRoot = keccak256(
+      abi.encodePacked(
+        genesisEvmBlockhash,
+        migratedCoreStateRoot,
+        EMPTY_WRITE_STREAM_HASH,
+        EMPTY_WRITE_STREAM_HASH,
+        legacyBatch.endBlockNumber,
+        uint64(0)
+      )
+    );
+    StoredBatchInfo memory migratedBatch = StoredBatchInfo({
+      batchNumber: batchNumber,
+      commitBatchInfo: IZkLighter.CommitBatchInfo({
+        newStateRoot: migratedStateRoot,
+        onChainOperationsHash: legacyBatch.onChainOperationsHash,
+        endBlockNumber: legacyBatch.endBlockNumber,
+        batchSize: legacyBatch.batchSize,
+        startTimestamp: legacyBatch.startTimestamp,
+        endTimestamp: legacyBatch.endTimestamp,
+        newCoreStateRoot: migratedCoreStateRoot,
+        newValidiumRoot: validiumRoot,
+        priorityRequestCount: legacyBatch.priorityRequestCount,
+        prefixPriorityRequestHash: legacyBatch.prefixPriorityRequestHash,
+        endEvmBlockNumber: 0,
+        evmNumBlocks: 0,
+        oldEvmBlockhash: bytes32(0),
+        newEvmBlockhash: genesisEvmBlockhash,
+        evmPriorityRequestCount: 0,
+        prefixEvmPriorityRequestHash: bytes32(0),
+        initToCoreWritesCount: 0,
+        doneToCoreWritesCount: 0,
+        initToEvmWritesCount: 0,
+        doneToEvmWritesCount: 0,
+        evmL1CallsRoot: bytes32(0)
+      }),
+      commitment: legacyBatch.commitment
+    });
+
+    bytes32 newStoredBatchHash = keccak256(abi.encode(migratedBatch));
+    storedBatchHashes[batchNumber] = newStoredBatchHash;
+    delete stateRootUpdates[batchNumber];
+
+    stateRoot = migratedStateRoot;
+    coreStateRoot = migratedCoreStateRoot;
+    lastVerifiedStateRoot = migratedStateRoot;
+    lastVerifiedCoreStateRoot = migratedCoreStateRoot;
+    lastVerifiedEvmBlockhash = genesisEvmBlockhash;
+
+    emit StoredBatchHashMigrated(batchNumber, legacyStoredBatchHash, newStoredBatchHash);
   }
 
   /// @notice Pull tokens into the bridge vault and credit the caller.
@@ -141,7 +285,6 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
     address l1InteropManager = address(IL1CoreMessaging(coreMessaging).INTEROP_MANAGER());
     CoreAssetL1Config memory cfg = IL1InteropManager(l1InteropManager).getAssetConfig(USDC_ASSET_INDEX);
     if (cfg.l1Token == address(0)) revert AdditionalZkLighter_AssetNotActive();
-    if (cfg.l1Gateway == address(0)) revert AdditionalZkLighter_GatewayNotSelected();
 
     // Perform address and amount checks
     uint256 totalAmount = 0;
@@ -159,9 +302,9 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
     SafeERC20.safeTransferFrom(token, msg.sender, address(this), totalAmount);
     if (token.balanceOf(address(this)) != balanceBefore + totalAmount) revert AdditionalZkLighter_AmountMismatch();
 
-    // Gateway selection is finalized before batch deposits are accepted.
-    // The reentrancy guard blocks L1 call fulfillment while tokens are pulled.
-    address escrowManager = cfg.l1Gateway;
+    // L1InteropManager receives escrow until gateway selection is finalized.
+    // The reentrancy guard blocks finalization while tokens are pulled.
+    address escrowManager = cfg.l1Gateway == address(0) ? l1InteropManager : cfg.l1Gateway;
     tokenVaultEscrowedTokens[escrowManager][address(token)] += totalAmount;
     emit TokensLocked(escrowManager, address(token), totalAmount);
 
@@ -228,7 +371,8 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
           coreStateRoot_,
           stateRootPreimage.toEvmWriteStreamRoot,
           stateRootPreimage.toCoreWriteStreamRoot,
-          stateRootPreimage.latestParentCoreBlockNumber
+          stateRootPreimage.latestParentCoreBlockNumber,
+          stateRootPreimage.coreL1CallNextNonce
         )
       );
   }
@@ -339,16 +483,18 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
       }
     }
 
+    if (fee == 0) return;
+
     address currentTreasury = IL1CoreMessaging(coreMessaging).getSystemAddress(TREASURY_ACCOUNT_INDEX);
-    (bool success2, ) = currentTreasury.call{value: fee}("");
-    if (!success2) revert AdditionalZkLighter_FeeTransferFailed();
+    (bool success, ) = currentTreasury.call{value: fee}("");
+    if (!success) revert AdditionalZkLighter_FeeTransferFailed();
   }
 
   /// @notice Fulfills a Core-originated L1 call whose hash was persisted by batch
   /// execution (`OnChainPubDataType.L1Call`). This operation is
   /// natively replayable -- if the transaction fails, it can be retried.
   ///
-  /// @param _l2Sender The initiator of the transaction on the L2 side.
+  /// @param _l2Sender The Core system address.
   /// @param to The target of the L1 transaction.
   /// @param value The value to send with the L1 transaction.
   /// @param msgNonce The nonce of the transaction.
@@ -357,6 +503,8 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
     // This fn won't claim the re-entrancy lock, but it will fail if it is
     // already claimed.
     if (_reentrancyGuardEntered()) revert AdditionalZkLighter_ReentrantCall();
+
+    if (_l2Sender != LIGHTER_CORE_SYSTEM_ADDR) revert AdditionalZkLighter_InvalidCoreL2Sender();
 
     bytes32 l1CallHash = _computeL1CallHash(_l2Sender, to, value, msgNonce, data);
     if (_l1CallStatus[l1CallHash] == L1CallStatus.Fulfilled) revert AdditionalZkLighter_L1CallAlreadyFulfilled();
@@ -388,6 +536,8 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
     // This fn won't claim the re-entrancy lock, but it will fail if it is
     // already claimed.
     if (_reentrancyGuardEntered()) revert AdditionalZkLighter_ReentrantCall();
+
+    if (_l2Sender == LIGHTER_CORE_SYSTEM_ADDR) revert AdditionalZkLighter_InvalidEvmL2Sender();
 
     if (batchNumber > executedBatchesCount) revert AdditionalZkLighter_BatchNotExecuted();
 
@@ -451,8 +601,12 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
     }
   }
 
-  function setGasParams(uint32 _maxGasLimit, uint112 _baseFeeOverhead, uint112 _baseFeeScalar) public {
+  function setGasParams(uint32 _maxGasLimit, uint112 _baseFeeOverhead, uint112 _baseFeeScalar) public onlyActive {
     governance.requireGovernor(msg.sender);
+    _setGasParams(_maxGasLimit, _baseFeeOverhead, _baseFeeScalar);
+  }
+
+  function _setGasParams(uint32 _maxGasLimit, uint112 _baseFeeOverhead, uint112 _baseFeeScalar) internal {
     if (_maxGasLimit > MAX_EVM_TX_GAS_LIMIT) revert AdditionalZkLighter_GasLimitTooHigh();
 
     maxGasLimit = _maxGasLimit;
@@ -460,7 +614,7 @@ contract AdditionalZkLighter is IEvents, Storage, ReentrancyGuardUpgradeable, Ex
     baseFeeScalar = _baseFeeScalar;
   }
 
-  function setBlobGasParams(uint112 _blobBaseFeeOverhead, uint112 _blobBaseFeeScalar) public {
+  function setBlobGasParams(uint112 _blobBaseFeeOverhead, uint112 _blobBaseFeeScalar) public onlyActive {
     governance.requireGovernor(msg.sender);
 
     blobBaseFeeOverhead = _blobBaseFeeOverhead;

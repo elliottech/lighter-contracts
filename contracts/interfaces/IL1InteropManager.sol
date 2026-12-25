@@ -44,6 +44,7 @@ interface IL1InteropManager {
   function finalizeEvmNativeGatewayPairOnL1(uint32 assetIndex, address l1Gateway, address l1Wrapper) external;
 
   function receiveFromCore(uint32 assetIndex, address to, uint128 baseAmount) external;
+  function receiveDesertWithdrawal(uint32 assetIndex, address to, uint128 baseAmount) external;
   function receiveEvmAccountRefund(address evmAddress, uint32 assetIndex, uint128 baseAmount) external;
   function creditEvmAccountRefundForDesert(address evmAddress, uint32 assetIndex, uint128 baseAmount) external;
   function claimEvmAccountRefund(uint32 assetIndex, uint64 claimNonce, address recipient) external;

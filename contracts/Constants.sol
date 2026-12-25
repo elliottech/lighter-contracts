@@ -25,12 +25,13 @@ address constant PUBDATA_FEE_VAULT_ADDR = 0x660000000000000000000000000000000000
 address constant WETH9_ADDR = 0x660000000000000000000000000000000000000c;
 address constant GAS_PRICE_ORACLE_ADDR = 0x660000000000000000000000000000000000000d;
 address constant EVM_L1_REFUND_CLAIMER_ADDR = 0x660000000000000000000000000000000000000E;
+address constant DESERT_MODE_MANAGER_ADDR = 0x660000000000000000000000000000000000000F;
+
+/// @dev EIP-7825 transaction gas ceiling enforced by the EVM.
+uint32 constant MAX_EVM_TX_GAS_LIMIT = 2 ** 24;
 
 /// @dev Bounds the EVM entrypoint applies to Core writes that have no L1 counterpart in Config
 uint8 constant STOP_LOSS_ORDER = 2;
 uint8 constant TAKE_PROFIT_LIMIT_ORDER = 5;
-uint8 constant MAX_ORDER_TYPE = 6;
 uint8 constant MAX_TIME_IN_FORCE = 2;
 uint64 constant MAX_ORDER_EXPIRY = 2 ** 48 - 1;
-uint64 constant MIN_CLIENT_ORDER_INDEX = 1;
-uint64 constant MAX_ORDER_INDEX = 2 ** 60 - 1;

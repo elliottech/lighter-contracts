@@ -73,4 +73,7 @@ interface IEvents {
 
   /// @notice A pre-existing ZkLighter token balance was assigned to an escrow manager during an upgrade.
   event TokenVaultBalanceMigrated(address indexed escrowManager, address indexed token, uint256 amount);
+
+  /// @notice The executed legacy tail batch was re-encoded in the EVM-aware format.
+  event StoredBatchHashMigrated(uint64 indexed batchNumber, bytes32 legacyStoredBatchHash, bytes32 newStoredBatchHash);
 }

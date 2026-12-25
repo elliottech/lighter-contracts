@@ -9,13 +9,15 @@ contract EvmToCoreMessenger {
   error EvmToCoreMessenger_InvalidInitiator();
   error EvmToCoreMessenger_Unauthorized();
 
-  /// @dev Stored at `EvmToCoreMessengerStorageLocation`.
+  /// @custom:storage-location erc7201:lighter.storage.EvmToCoreMessenger
   struct EvmToCoreMessengerStorage {
-    uint64 reqId;
+    // Core's txStatusMapping has 48 levels and keeps its last leaf empty, so issuing
+    // reqId `2^48 - 1` overflows the increment and reverts.
+    uint48 reqId;
   }
 
-  // Storage slot for `EvmToCoreMessengerStorage`.
-  bytes32 private constant EvmToCoreMessengerStorageLocation = 0xfba1da29e9106ba0570fa8f64ac63219d3c5328963dfe2e9c00366de1ea2d000;
+  // keccak256(abi.encode(uint256(keccak256("lighter.storage.EvmToCoreMessenger")) - 1)) & ~bytes32(uint256(0xff))
+  bytes32 private constant EvmToCoreMessengerStorageLocation = 0x44c8b15ce58df447fe1b8f8e795d6733bbe1bb08ac8ad2bd851db60f2ff42100;
 
   function _getEvmToCoreMessengerStorage() private pure returns (EvmToCoreMessengerStorage storage $) {
     assembly {

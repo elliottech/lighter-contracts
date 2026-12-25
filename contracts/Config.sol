@@ -131,7 +131,7 @@ contract Config {
   uint256 constant EVM_STATE_DIFF_BALANCE_SIZE = 32;
 
   /// @dev Serialized EVM state-diff nonce field size.
-  uint256 constant EVM_STATE_DIFF_NONCE_SIZE = 32;
+  uint256 constant EVM_STATE_DIFF_NONCE_SIZE = 8;
 
   /// @dev BLS Modulus value defined in EIP-4844,
   /// returned by the precompile if successfully evaluated
